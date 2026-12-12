@@ -13,7 +13,7 @@ from pptx import Presentation
 from wb import project as P
 from wb.geometry import OutOfFrameError, require_band_crop
 
-from test_app_ui import band_stage, browser_page, client_point, drag, wait_for_revision
+from test_app_ui import band_stage, browser_page, centre, client_point, drag, wait_for_revision
 from test_quantification_api import group_of, post, quant_project  # noqa: F401 - fixture
 from test_quantification_placement import assert_measurements, centers_of
 
@@ -38,13 +38,17 @@ def assert_same_box(before, after):
                                np.linalg.norm(before - np.roll(before, 1, axis=0), axis=1), atol=1e-7)
 
 
-def test_large_selection_rotates_past_all_four_image_edges(quant_project):
-    root, client, _, pixels, raw = quant_project
+def enable_synthetic_display(root):
     location = P.locate(root)
     stored = P.load_project(location)
     stored.sources[0] = type(stored.sources[0]).model_validate({**stored.sources[0].model_dump(),
         'display_mapping': dict(lower=0, upper=200, invert=False, saturation_value=65535)})
     P.save_project(stored, location, stored.project_revision)
+
+
+def test_large_selection_rotates_past_all_four_image_edges(quant_project):
+    root, client, _, pixels, raw = quant_project
+    enable_synthetic_display(root)
     original_bytes = raw.read_bytes()
     project = client.get('/api/project').json()
     project = prepare(client, project)
@@ -183,6 +187,77 @@ def test_rotating_after_moving_resizing_and_drawing_uses_the_new_center(quant_pr
         wait_for_revision(page, root, rev + 4)
         assert_same_box(new_box, footprint(page))
         assert abs(footprint(page)[0, 1] - new_box[0, 1]) > .2
+
+
+def test_resize_and_draw_after_rotation_allow_only_overlapping_selections(quant_project):
+    root, client, _, pixels, raw = quant_project
+    enable_synthetic_display(root)
+    project = client.get('/api/project').json()
+    raw_before = raw.read_bytes()
+    project = post(client, 'set_lane_boundaries', prepare(client, project), panel_id='PANEL_K', boundaries=[0, .3, .7, 1])
+    project = post(client, 'rotate_selection', project, panel_id='PANEL_K', degrees=45)
+    rev = project['project_revision']
+    with browser_page(root) as (page, request, url):
+        band_stage(page)
+        before = footprint(page)
+        top = page.get_by_role('slider', name='上端', exact=True)
+        drag(page, centre(top), client_point(page, *((before[0] + before[1])/2 - [5, 5])))
+        resized = wait_for_revision(page, root, rev + 1)
+        actual = footprint(page)
+        np.testing.assert_allclose(actual[2:], before[2:], atol=.3)
+        assert np.linalg.norm(actual[0] - actual[3]) > 66
+        assert resized.panels[0].display_geometry.rotation_padding
+
+        add = page.get_by_role('button', name='セレクションを追加', exact=True)
+        add.click()
+        page.mouse.move(*client_point(page, 45, -20))
+        page.mouse.down()
+        page.mouse.move(*client_point(page, 48, -8), steps=6)
+        expect(page.locator('polygon.draft-box.invalid')).to_be_visible()
+        page.mouse.up()
+        expect(add).to_have_attribute('aria-pressed', 'true')
+        assert request.get(f'{url}/api/project').json()['project_revision'] == rev + 1
+        drag(page, client_point(page, 7, 8), client_point(page, 85, 51))
+        saved = wait_for_revision(page, root, rev + 2)
+        new_panel = saved.panels[-1]
+        assert new_panel.panel_id != 'PANEL_K'
+        assert new_panel.display_geometry.rotation_padding
+        drawn = footprint(page)
+        assert drawn[:, 1].min() < -8 and drawn[:, 1].max() > 67
+        page.reload()
+        band_stage(page)
+        page.locator(f'.row[data-panel="{new_panel.panel_id}"]').click()
+        np.testing.assert_allclose(footprint(page), drawn, atol=.01)
+
+        image = request.get(f'{url}/api/image/panel/{new_panel.panel_id}/C1.png')
+        assert image.ok, image.text() if not image.ok else ''
+        with Image.open(io.BytesIO(image.body())) as rendered:
+            assert (255, 255, 255) in [rendered.getpixel((0, y)) for y in (0, rendered.height - 1)]
+            assert rendered.getpixel((rendered.width//2, rendered.height//2)) != (255, 255, 255)
+
+        page.get_by_role('tab', name='3. 定量(Optional)').click()
+        page.locator(f'[data-panel="{new_panel.panel_id}"]').click()
+        page.get_by_role('button', name='定量を開始', exact=True).click()
+        page.get_by_role('button', name='計算', exact=True).click()
+        expect(page.get_by_test_id('quant-csv')).to_be_visible()
+        group = group_of(request.get(f'{url}/api/project').json())
+        assert group['placement_method'] == 'band_selection', group['placement_note']
+        assert_measurements(pixels, group)
+        assert raw.read_bytes() == raw_before
+
+
+@pytest.mark.parametrize('crop', [dict(x0=-80, y0=-80, x1=-70, y1=-70), dict(CROP, y1=400)])
+def test_rotated_crop_endpoints_reject_empty_or_oversized_selections(quant_project, crop):
+    _, client, project, _, _ = quant_project
+    project = post(client, 'rotate_selection', prepare(client, project), panel_id='PANEL_K', degrees=45)
+    geometry = dict(reference_frame_id='F1', rotation_deg=45, rotation_center=[45, 32],
+                    crop_rect=crop, target_width_px=88, lane_layout={})
+    for operation, payload in [('save_panel_edit', {'display_geometry': geometry}),
+                               ('add_panel_selection', {'crop_rect': crop})]:
+        response = client.post(f'/api/{operation}', json=dict(panel_id='PANEL_K', **payload,
+                               expected_revision=project['project_revision']))
+        assert response.status_code == 422, response.text
+        assert client.get('/api/project').json() == project
 
 
 def test_manual_crop_edit_cannot_request_rotation_padding(quant_project):

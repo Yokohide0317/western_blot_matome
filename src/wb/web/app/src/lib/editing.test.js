@@ -43,6 +43,16 @@ test('draftBox normalizes drag direction, enforces minimum size, and clamps rota
   assert.ok(rotated && rotated.valid);
   assert.ok(validCrop(rotated.rect, 15, center, frame));
 });
+test('rotated padding keeps the drawn size but rejects a disjoint corner', () => {
+  const squareFrame = {width: 10, height: 10};
+  const box = draftBox([4, 6], [12, 14], squareFrame, 45, [5, 5], true);
+  assert.deepEqual(box, {rect: {x0: 4, y0: 6, x1: 12, y1: 14}, valid: true});
+  // The reference-frame bounding boxes overlap but the shapes do not.
+  const empty = draftBox([4, 13], [12, 21], squareFrame, 45, [5, 5], true);
+  assert.equal(empty?.valid, false);
+  const padded = {...live, left: 2, angle: 45, rotationPadding: true};
+  assert.equal(dragLeft(-4, padded, center, frame), -4);
+});
 test('turns take the short way round', () => {
   assert.ok(Math.abs(turnBetween(3.1, -3.1) - 2 * (Math.PI - 3.1) * 180 / Math.PI) < 1e-9);
   assert.ok(Math.abs(turnBetween(0, Math.PI / 2) - 90) < 1e-9);

@@ -116,7 +116,8 @@
   $: markerShown = !!markerCrop && !!onmarker && !drawMode && !!dg?.crop_rect;
   $: markerEditable = markerShown && !busy;
   $: markerHandles = markerShown ? handlePoints(markerCrop, scale) : null;
-  $: draft = boxDrag ? draftBox(boxDrag.start, boxDrag.current, refFrame, boxDrag.angle, boxDrag.center) : null;
+  const draftFor = (box, frame) => draftBox(box.start, box.current, frame, box.angle, box.center, box.rotationPadding);
+  $: draft = boxDrag ? draftFor(boxDrag, refFrame) : null;
   $: draftPoints = draft ? toDisplay(cropPolygon(draft.rect, rotation(boxDrag.angle, boxDrag.center))) : null;
 
   $: others = panelsOfRegion(project, panel);
@@ -259,6 +260,7 @@
     const ref = referencePoint(event);
     return kind === 'selection' && dg?.crop_rect ? apply(rotation(live.angle, settings.center), ref) : ref;
   };
+  const resizeState = () => ({...live, rect: dg.crop_rect, min: drag.min, minW: drag.minW, rotationPadding: dg.rotation_padding});
   function startHandle(kind, event, fromMarker = false) {
     if (!(editable || (fromMarker && markerEditable)) || event.button !== 0) return;
     event.stopPropagation();
@@ -274,7 +276,7 @@
   }
   function moveHandle(event) {
     const point = referencePoint(event), center = settings.center;
-    const state = {rect: dg.crop_rect, left: live.left, right: live.right, top: live.top, bottom: live.bottom, angle: live.angle, min: drag.min, minW: drag.minW};
+    const state = resizeState();
     if (drag.kind === 'rotate') {
       if (Math.hypot(point[0] - pivot[0], point[1] - pivot[1]) <= 1e-6) return;
       const turn = turnBetween(drag.angle, Math.atan2(point[1] - pivot[1], point[0] - pivot[0]));
@@ -337,7 +339,7 @@
       ondrag(true);
     }
     const center = settings.center, size = event.shiftKey ? 10 : 1;
-    const state = {rect: dg.crop_rect, left: live.left, right: live.right, top: live.top, bottom: live.bottom, angle: live.angle, min: drag.min, minW: drag.minW};
+    const state = resizeState();
     if (kind === 'rotate') live = {...live, angle: wrapAngle(live.angle + delta * size / 10)};
     else if (kind === 'left') live = {...live, left: dragLeft(live.left + delta * size, state, center, refFrame)};
     else if (kind === 'right') live = {...live, right: dragRight(live.right + delta * size, state, center, refFrame)};
@@ -375,6 +377,7 @@
         kind: drawMode, start: pt, current: pt,
         angle: drawMode === 'selection' && dg?.crop_rect ? live.angle : 0,
         center: drawMode === 'selection' && dg?.crop_rect ? settings.center : [0, 0],
+        rotationPadding: drawMode === 'selection' && dg?.rotation_padding,
       };
       svg.setPointerCapture(event.pointerId);
       ondrag(true);
@@ -401,7 +404,7 @@
     if (drag) return endHandle();
     if (boxDrag) {
       const finished = boxDrag;
-      const result = draftBox(finished.start, finished.current, refFrame, finished.angle, finished.center);
+      const result = draftFor(finished, refFrame);
       boxDrag = null;
       ondrag(false);
       suppressClick = true; setTimeout(() => suppressClick = false);

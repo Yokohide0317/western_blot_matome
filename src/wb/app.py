@@ -16,6 +16,7 @@ from wb.readiness import REASON_TEXT
 from wb.quantification_analysis import (
     ExposurePlotRequest, NormalizationRequest, RelativeRequest, exposure_points, normalization, relative_values,
 )
+from wb.quantification_comparison import ExposureWorkbookRequest, exposure_workbook
 
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -199,6 +200,22 @@ def create_app(project_dir):
             _, p, group = quantification_context(group_id)
             require_analysis_revision(p, payload.revision)
             return {'points': exposure_points(p, location.parent, group, payload.selections)}
+        except (ValueError, OSError) as exc:
+            raise_http(exc)
+
+    @app.post('/api/quantification_exposure_workbook/{group_id}')
+    def quantification_exposure_workbook(group_id: str, payload: ExposureWorkbookRequest):
+        try:
+            _, p, group = quantification_context(group_id)
+            require_analysis_revision(p, payload.revision)
+            return Response(
+                exposure_workbook(p, location.parent, group, payload),
+                media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                headers={
+                    'Content-Disposition': 'attachment; filename="quantification-exposure-comparison.xlsx"',
+                    'Cache-Control': 'no-store',
+                },
+            )
         except (ValueError, OSError) as exc:
             raise_http(exc)
 

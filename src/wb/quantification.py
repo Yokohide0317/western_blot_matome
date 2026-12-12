@@ -251,11 +251,11 @@ def _conditions(project, group):
     return conditions
 
 
-def _excel_bytes(book):
+def workbook_bytes(book):
     from io import BytesIO
     from openpyxl.styles import Font, PatternFill, Alignment
     for sheet in book:
-        sheet.freeze_panes = 'A2'
+        sheet.freeze_panes = sheet.freeze_panes or 'A2'
         for row in sheet:
             for cell in row:
                 if isinstance(cell.value, str):
@@ -285,7 +285,7 @@ def excel(project, root, group):
     settings.append(['項目', '値'])
     for key, value in _conditions(project, group).items():
         settings.append([key, json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value])
-    return _excel_bytes(book)
+    return workbook_bytes(book)
 
 
 def excel_all(project, root):
@@ -328,4 +328,4 @@ def excel_all(project, root):
     # Result tabs come first; the shared conditions tab stays at the end.
     book.move_sheet(settings, offset=len(groups))
     book.active = 0
-    return _excel_bytes(book)
+    return workbook_bytes(book)

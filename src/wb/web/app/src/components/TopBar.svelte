@@ -21,7 +21,7 @@
   <div class="right">
     <div class="history" role="group" aria-label="操作履歴">
       <button disabled={historyBusy || !canUndo} aria-keyshortcuts="Control+Z Meta+Z" title="元に戻す（Ctrl / ⌘ + Z）" on:click={onundo}><Icon name="undo"/>元に戻す</button>
-      <button disabled={historyBusy || !canRedo} aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" title="やり直す（Ctrl / ⌘ + Shift + Z）" on:click={onredo}><Icon name="redo"/>やり直す</button>
+      <button disabled={historyBusy || !canRedo} aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" title="やり直す（Ctrl / ⌘ + Shift + Z、Windows: Ctrl + Y）" on:click={onredo}><Icon name="redo"/>やり直す</button>
     </div>
     <button disabled={busy || empty} on:click={() => onexport('pptx')}>PPTX</button>
     <button disabled={busy || empty} on:click={() => onexport('png')}>PNG</button>

@@ -139,10 +139,10 @@
     } finally { resizePreview = null; }
   }
   function keyResize(event, horizontal, vertical) {
-    event.stopPropagation();
-    if (busy || resize) return;
     const delta = roiArrow(event);
     if (!delta) return;
+    event.stopPropagation();
+    if (busy || resize) return;
     event.preventDefault();
     const next = resizeFromDrag(lanes, baseSize, image, horizontal, vertical, ...delta).size;
     if (next.width !== baseSize.width || next.height !== baseSize.height) onresize({width_px: next.width, height_px: next.height});

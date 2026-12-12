@@ -9,6 +9,7 @@
   export let editable = false;
   export let image = null;       // {width, height} from the server, never from the browser
   export let imageUrl = '';
+  export let saturationUrl = '';
   export let lanes = [];
   export let selectedLaneId = null;
   export let loadError = '';
@@ -27,6 +28,7 @@
 
   const MAX_ZOOM = 40;
   let inverted = true; // Display preference only; never sent to the measurement API.
+  let showSaturation = false, saturationError = '';
   let svg, roiLayer, vb = null, viewerWidth = 1, viewerHeight = 1, drag = null, pan = null, resetKey = '', broken = false;
 
   $: baseSize = {width: layout?.width_px ?? 1, height: layout?.height_px ?? 1};
@@ -201,6 +203,10 @@
     </div>
     <button class="invert" aria-pressed={inverted} disabled={!image || !!loadError || broken}
       title="表示だけを反転します。定量値と信号の向きは変わりません。" on:click={() => inverted = !inverted}>白黒反転</button>
+    <button class="invert" aria-pressed={showSaturation} disabled={!image || !!loadError || broken}
+      title={editable ? '保存済みの信号の向きと飽和値を使います。' : '保存済みグループのない露光では65535を赤く表示します。'}
+      on:click={() => { showSaturation = !showSaturation; saturationError = ''; }}>飽和画素を赤で表示</button>
+    {#if showSaturation && saturationError === saturationUrl}<span class="warning" role="status">飽和画素を表示できません</span>{/if}
     <span class="legend" aria-hidden="true"><i class="swatch band"></i>バンド <i class="swatch bg"></i>背景</span>
     <span class="grow"></span>
     {#if image}<span class="pill" aria-label="表示倍率">{zoom.toFixed(1)}×</span>{/if}
@@ -223,6 +229,13 @@
         <image preserveAspectRatio="none" class:inverted class:crisp={zoom > 4} href={imageUrl}
           width={orientation?.raw_width ?? image.width} height={orientation?.raw_height ?? image.height}
           transform={orientation ? svgMatrix(orientation.raw_matrix) : undefined} on:error={() => broken = true}/>
+        {#if showSaturation && saturationUrl && !broken}
+          {#key saturationUrl}
+            <image preserveAspectRatio="none" class="crisp" pointer-events="none" href={saturationUrl} aria-hidden="true"
+              width={orientation?.raw_width ?? image.width} height={orientation?.raw_height ?? image.height}
+              transform={orientation ? svgMatrix(orientation.raw_matrix) : undefined} on:error={() => saturationError = saturationUrl}/>
+          {/key}
+        {/if}
         <g bind:this={roiLayer} transform={orientation ? svgMatrix(orientation.roi_matrix) : undefined}>
         {#each visibleLanes as lane (lane.lane_id)}
           {#each ['background', 'band'] as kind}

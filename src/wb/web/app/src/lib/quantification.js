@@ -18,9 +18,40 @@ export function clampPosition(x, y, width, height, image) {
 }
 
 export function moveRoi(lane, kind, dx, dy, size, image) {
-  const keyX = kind === 'background' ? 'background_x' : 'x', keyY = kind === 'background' ? 'background_y' : 'y';
-  const [x, y] = clampPosition(lane[keyX] + dx, lane[keyY] + dy, size.width, size.height, image);
-  return {...lane, [keyX]: x, [keyY]: y};
+  const [x, y] = roiPosition(lane, kind);
+  return setRoi(lane, kind, x + dx, y + dy, size, image);
+}
+
+const roiPosition = (lane, kind) => kind === 'background' ? [lane.background_x, lane.background_y] : [lane.x, lane.y];
+
+function selectedRois(lanes, selection) {
+  const byId = new Map(lanes.map(lane => [lane.lane_id, lane]));
+  return selection.flatMap(({laneId, kind}) => byId.has(laneId) ? [{laneId, kind, xy: roiPosition(byId.get(laneId), kind)}] : []);
+}
+
+function placeSelected(lanes, boxes, position, size, image) {
+  const byId = new Map(lanes.map(lane => [lane.lane_id, lane]));
+  for (const {laneId, kind, xy} of boxes) {
+    const [x, y] = position(xy);
+    byId.set(laneId, setRoi(byId.get(laneId), kind, x, y, size, image));
+  }
+  return [...byId.values()];
+}
+
+// Clamp one shared delta, so a box at the image edge stops the whole selection.
+export function moveSelectedRois(lanes, selection, dx, dy, size, image) {
+  const boxes = selectedRois(lanes, selection);
+  for (const {xy: [x, y]} of boxes) {
+    dx = clamp(dx, -x, image.width - size.width - x);
+    dy = clamp(dy, -y, image.height - size.height - y);
+  }
+  return placeSelected(lanes, boxes, ([x, y]) => [x + Math.round(dx), y + Math.round(dy)], size, image);
+}
+
+export function alignSelectedRois(lanes, selection, axis, size, image) {
+  const boxes = selectedRois(lanes, selection);
+  const edge = Math.min(...boxes.map(({xy}) => xy[axis]));
+  return placeSelected(lanes, boxes, xy => xy.map((value, i) => i === axis ? edge : value), size, image);
 }
 
 export function setRoi(lane, kind, x, y, size, image) {

@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { ApiError, request, isIncluded, quantificationSourceUrl, quantificationCaptureInfoPath, quantificationCaptureUrl, quantificationCsvUrl, quantificationExcelUrl, quantificationExcelAllUrl, quantificationInfoPath } from './lib/api.js';
-  import { sameLanes, moveRoi, setRoi, updateLane } from './lib/quantification.js';
+  import { sameLanes, updateLane } from './lib/quantification.js';
   import TopBar from './components/TopBar.svelte';
   import FigurePane from './components/FigurePane.svelte';
   import SourceCanvas from './components/SourceCanvas.svelte';
@@ -180,7 +180,7 @@
   $: qInfoError = qView?.path === qInfoPath && qView.revision === project?.project_revision ? qView.error : '';
   $: qImage = qView?.path === qInfoPath && qView.roiAngle === qGroup?.roi_rotation_deg ? qView.info : null;
   $: qImageUrl = qGroup ? quantificationSourceUrl(qGroup) : qCaptureId ? quantificationCaptureUrl(qCaptureId, project?.project_revision) : '';
-  $: qSize = {width: qGroup?.width_px ?? 1, height: qGroup?.height_px ?? 1};
+
   $: setEditing('quant', qDraft !== null || qFormChanged);
   $: loadQuantInfo(stage === 'quantification' ? qInfoPath : '', project?.project_revision, qGroup?.roi_rotation_deg);
   async function loadQuantInfo(path, revision, roiAngle) {
@@ -250,8 +250,7 @@
     clearTimeout(qTimer);
     if (when === 'now') qCommit(); else if (when === 'soon') qTimer = setTimeout(qCommit, 400);
   }
-  const qMoveTo = (laneId, kind, x, y, when) => qEdit(lanes => updateLane(lanes, laneId, l => setRoi(l, kind, x, y, qSize, qImage)), when);
-  const qNudge = (laneId, kind, dx, dy) => qEdit(lanes => updateLane(lanes, laneId, l => moveRoi(l, kind, dx, dy, qSize, qImage)), 'soon');
+
   async function qCommit() {
     clearTimeout(qTimer);
     if (qSaving) return; // the loop below picks up edits made while a save runs
@@ -350,8 +349,8 @@
         </section>
         <section aria-label="元画像">
         {#if stage === 'quantification'}
-          <QuantificationCanvas layout={qLayout} panelId={qPanelId} image={qImage} imageUrl={qImageUrl} lanes={qLanes} selectedLaneId={qLaneId} loadError={qInfoError}
-            editable={!!qGroup} busy={busy || qDraft !== null} onresize={patch => qSettings(patch, '全レーンの枠サイズを変更しました')} onselect={id => qLaneId = id} onedit={(laneId, kind, x, y) => qMoveTo(laneId, kind, x, y, null)} onnudge={qNudge} oncommit={qCommit} ondrag={qDrag}/>
+          <QuantificationCanvas layout={qLayout} panelId={qPanelId} selectionKey={qInfoPath} image={qImage} imageUrl={qImageUrl} lanes={qLanes} selectedLaneId={qLaneId} loadError={qInfoError}
+            editable={!!qGroup} busy={busy || qDraft !== null} onresize={patch => qSettings(patch, '全レーンの枠サイズを変更しました')} onselect={id => qLaneId = id} onedit={qEdit} oncommit={qCommit} ondrag={qDrag}/>
         {:else}<SourceCanvas {drawRequest} {project} panel={canvasPanel} {preview} bind:mode {busy} {stage} initialDraw={manualEmpty && !panels.length ? 'membrane' : null}
           onselect={selectPanel} onselectregion={selectRegion} onsave={saveGeometry} onsaveangle={saveAngle} onmarker={setMarker} onrotate={rotateSelection}
           onaddmembrane={addManualMembrane} onaddselection={addPanelSelection} ondrag={value => dragging = value}/>

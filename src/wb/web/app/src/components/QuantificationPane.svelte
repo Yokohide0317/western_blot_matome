@@ -43,6 +43,14 @@
     if (window.confirm(`「${title}」の定量グループを削除しますか？ 枠と計算結果が削除されます。`)) ondelete(group.group_id);
   }
 
+  function confirmPlacement() {
+    if (!sourceReady || selectionLocked) return;
+    const message = results
+      ? 'バンド選択に合わせて枠を再配置しますか？ 現在の計算結果は消去されます。'
+      : 'バンド選択に合わせて枠を再配置しますか？ 現在の枠の位置とサイズが置き換わります。';
+    if (window.confirm(message)) onplace();
+  }
+
   // ROI saves must not discard unfinished calculation settings.
   let polarity = 'high', saturation = '', formKey = '', saturationError = '';
   $: savedKey = group ? JSON.stringify([group.group_id, group.signal_polarity, group.saturation_value]) : '';
@@ -193,7 +201,7 @@
 
     <details class="settings">
       <summary>計算設定</summary>
-      <button disabled={!sourceReady || busy || pending} on:click={onplace}>バンド選択から枠を再配置</button>
+      <button disabled={!sourceReady || selectionLocked} on:click={confirmPlacement}>バンド選択から枠を再配置</button>
       <p class="help">バンド選択の向きに合わせて、現在の枠と計算結果を置き換えます。</p>
       <fieldset class="polarity" disabled={busy}>
         <legend>信号の向き</legend>

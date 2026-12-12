@@ -437,6 +437,7 @@ def test_step2_rotation_follows_capture_before_and_after_start(distinct_exposure
         expect(csv_link).to_be_visible()
         expect(svg).to_have_attribute('viewBox', '0 0 65 97')
         page.get_by_text('計算設定', exact=True).click()
+        page.once('dialog', lambda dialog: dialog.accept())
         page.get_by_role('button', name='バンド選択から枠を再配置').click()
         expect(page.get_by_test_id('quant-results-empty')).to_be_visible()
         calculate.click()
@@ -679,7 +680,22 @@ def test_ui_starts_from_selection_and_repositions_saved_group(quant_project, tmp
         page.reload()
         page.get_by_role('tab', name='3. 定量(Optional)').click()
         page.get_by_text('計算設定', exact=True).click()
-        page.get_by_role('button', name='バンド選択から枠を再配置', exact=True).click()
+        place = page.get_by_role('button', name='バンド選択から枠を再配置', exact=True)
+        before = request.get(url + '/api/project').json()
+        prompts = []
+
+        def cancel(dialog):
+            prompts.append(dialog.message)
+            dialog.dismiss()
+
+        page.once('dialog', cancel)
+        place.click()
+        assert len(prompts) == 1 and '計算結果' in prompts[0]
+        assert request.get(url + '/api/project').json() == before
+        expect(box).to_have_attribute('data-y', '25')
+        expect(page.get_by_test_id('quant-excel')).to_be_visible()
+        page.once('dialog', lambda dialog: dialog.accept())
+        place.click()
         expect(box).to_have_attribute('data-y', '37')
         expect(page.get_by_test_id('quant-results-empty')).to_be_visible()
         assert group_of(request.get(url + '/api/project').json())['group_id'] == group['group_id']

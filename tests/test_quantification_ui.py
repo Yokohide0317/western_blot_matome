@@ -161,6 +161,38 @@ def test_excluded_lane_survives_exposure_switch_and_recompute(distinct_exposures
         assert (row['lane_id'], row['status'], row['net_signal']) == (2, 'excluded', None)
 
 
+def test_delete_quantification_requires_confirmation_and_keeps_other_group(distinct_exposures):
+    root, client, project = distinct_exposures
+    project, _ = start(client, project)
+    project, selected = start(client, project, capture_id='C2')
+    with browser_page(root) as (page, request, url):
+        page.get_by_role('tab', name='3. 定量(Optional)').click()
+        chip = page.locator(f'[data-group="{selected["group_id"]}"]')
+        chip.click()
+        delete = page.get_by_role('button', name='定量グループを削除', exact=True)
+        dialogs = []
+
+        def dismiss(dialog):
+            dialogs.append(dialog.message)
+            dialog.dismiss()
+
+        page.once('dialog', dismiss)
+        delete.click()
+        assert dialogs and '2s' in dialogs[0]
+        assert request.get(url + '/api/project').json() == project
+        page.once('dialog', lambda dialog: dialog.accept())
+        delete.click()
+        expect(chip).to_have_count(0)
+        remaining = request.get(url + '/api/project').json()
+        assert remaining['quantification_groups'] == project['quantification_groups'][:1]
+        assert remaining['captures'] == project['captures']
+        assert remaining['panels'] == project['panels']
+        page.reload()
+        page.get_by_role('tab', name='3. 定量(Optional)').click()
+        expect(chip).to_have_count(0)
+        expect(page.locator('[data-group][aria-pressed="true"]')).to_have_count(1)
+
+
 def test_capture_preview_before_any_group(distinct_exposures):
     root, _, initial = distinct_exposures
     with browser_page(root) as (page, request, url):

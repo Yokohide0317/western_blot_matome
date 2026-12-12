@@ -24,6 +24,7 @@
   export let onsettings;            // patch for update_quantification
   export let onlane;                // (laneId, change, immediate)
   export let oncompute;
+  export let ondelete;
   export let onplace;
   export let onexcel;
   export let csvUrl = '';
@@ -35,6 +36,12 @@
   const countFor = id => (project.quantification_groups || []).filter(g => g.panel_id === id).length;
   const numberOf = g => (project.quantification_groups || []).filter(o => o.panel_id === g.panel_id && o.capture_id === g.capture_id)
     .findIndex(o => o.group_id === g.group_id) + 1;
+
+  function confirmDelete() {
+    if (!group || selectionLocked) return;
+    const title = groupTitle(group, project, numberOf(group));
+    if (window.confirm(`「${title}」の定量グループを削除しますか？ 枠と計算結果が削除されます。`)) ondelete(group.group_id);
+  }
 
   // ROI saves must not discard unfinished calculation settings.
   let polarity = 'high', saturation = '', formKey = '', saturationError = '';
@@ -120,6 +127,7 @@
           </button>
         {/each}
       </div>
+      {#if group}<button disabled={selectionLocked} on:click={confirmDelete}>定量グループを削除</button>{/if}
     {/if}
   </section>
 

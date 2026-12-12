@@ -2053,6 +2053,14 @@ def start_quantification(project_dir, panel_id, expected_revision, capture_id=No
     return _save(project_dir,p,expected_revision,'start_quantification')
 
 
+def delete_quantification(project_dir, group_id, expected_revision):
+    """Remove one group without changing its panel or source captures."""
+    project = _load(project_dir)
+    group = _get(project.quantification_groups, 'group_id', group_id)
+    project.quantification_groups.remove(group)
+    return _save(project_dir, project, expected_revision, 'delete_quantification')
+
+
 def place_quantification(project_dir, group_id, expected_revision):
     from wb import quantification as Q
     from wb.quantification_placement import from_selection

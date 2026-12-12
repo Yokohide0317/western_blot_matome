@@ -136,6 +136,31 @@ def test_selecting_exposure_keeps_preview_calculation_and_exports_in_sync(distin
         expect(csv_link).to_have_attribute('href', re.compile(fr'quantification_csv/{first_id}$'))
 
 
+def test_excluded_lane_survives_exposure_switch_and_recompute(distinct_exposures):
+    root, client, project = distinct_exposures
+    project, source = start(client, project)
+    configure(client, project, source['group_id'], lanes=LANES)
+    with browser_page(root) as (page, request, url):
+        page.get_by_role('tab', name='3. 定量(Optional)').click()
+        excluded = page.get_by_label('レーン 2 を除外', exact=True)
+        excluded.check()
+        exposure = page.get_by_role('combobox', name='定量に使う露光')
+        expect(exposure).to_be_enabled()
+        exposure.select_option('C2')
+        expect(page.get_by_role('button', name=re.compile('レーン 2 バンドの枠（除外）'))).to_be_visible()
+        page.get_by_role('button', name='定量グループを追加', exact=True).click()
+        expect(excluded).to_be_checked()
+        expect(page.get_by_label('レーン 1 を除外', exact=True)).not_to_be_checked()
+        expect(page.get_by_test_id('quant-csv')).to_have_count(0)
+        page.get_by_role('button', name='計算', exact=True).click()
+        expect(page.get_by_test_id('quant-csv')).to_be_visible()
+        groups = request.get(url + '/api/project').json()['quantification_groups']
+        assert groups[0]['results'] is None
+        assert groups[1]['capture_id'] == 'C2'
+        row = groups[1]['results']['rows'][1]
+        assert (row['lane_id'], row['status'], row['net_signal']) == (2, 'excluded', None)
+
+
 def test_capture_preview_before_any_group(distinct_exposures):
     root, _, initial = distinct_exposures
     with browser_page(root) as (page, request, url):

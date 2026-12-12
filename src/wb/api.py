@@ -2022,7 +2022,7 @@ def approve_all(project_dir, evidence, expected_revision):
 
 
 def start_quantification(project_dir, panel_id, expected_revision, capture_id=None, layout_group_id=None):
-    """Create an independent group, optionally using another exposure's ROI geometry."""
+    """Create a group, optionally carrying ROI geometry and calculation settings."""
     from wb import quantification as Q
     from wb.quantification_placement import carried_layout, initial
     from wb.model import QuantificationGroup
@@ -2042,7 +2042,13 @@ def start_quantification(project_dir, panel_id, expected_revision, capture_id=No
         g = initial(p, panel, g, a)
     else:
         layout = carried_layout(p, root, panel, capture, frame, a, layout_group_id)
-        g = g.model_copy(update={**layout, 'placement_note': '直前の露光から枠の配置を引き継ぎました。'})
+        source = _get(p.quantification_groups, 'group_id', layout_group_id)
+        g = g.model_copy(update={
+            **layout,
+            'signal_polarity': source.signal_polarity,
+            'saturation_value': source.saturation_value,
+            'placement_note': '直前の露光から枠の配置を引き継ぎました。',
+        })
     p.quantification_groups.append(g)
     return _save(project_dir,p,expected_revision,'start_quantification')
 

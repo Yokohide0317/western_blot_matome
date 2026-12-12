@@ -45,8 +45,10 @@ def test_selecting_exposure_keeps_preview_calculation_and_exports_in_sync(distin
     # Establish existing results/settings for the figure exposure before changing the dropdown.
     initial, first = start(client, initial)
     first_id = first['group_id']
-    initial = configure(client, initial, first_id, lanes=LANES, signal_polarity='low', saturation_value=50)
+    initial = configure(client, initial, first_id, lanes=LANES, signal_polarity='low',
+                        saturation_value=50, source_confirmed=True)
     initial = compute(client, initial, first_id)
+    assert group_of(initial, first_id)['source_confirmed'] is True
 
     with browser_page(root) as (page, request, url):
         page.get_by_role('tab', name='3. 定量(Optional)').click()
@@ -88,7 +90,11 @@ def test_selecting_exposure_keeps_preview_calculation_and_exports_in_sync(distin
         other = updated['quantification_groups'][-1]
         other_id = other['group_id']
         assert (other['capture_id'], other['source_asset_id'], other['frame_id']) == ('C2', 'RAW2', 'F2')
-        assert other['saturation_value'] is None
+        assert other['signal_polarity'] == 'low'
+        assert other['saturation_value'] == 50
+        assert other['source_confirmed'] is False
+        assert other['results'] is None
+        expect(page.get_by_test_id('quant-results-empty')).to_be_visible()
         expect(image).to_have_attribute('href', re.compile(fr'quantification_source/{other_id}\.png'))
         assert preview_feature() == 155
         assert other['lanes'] == LANES
@@ -106,13 +112,15 @@ def test_selecting_exposure_keeps_preview_calculation_and_exports_in_sync(distin
         assert (conditions['capture_id'], conditions['source_asset_id'], conditions['frame_id']) == ('C2', 'RAW2', 'F2')
         assert float(lane['raw_sum']) == 186000
         assert float(lane['background_mean']) == 100
-        assert float(lane['net_signal']) == 180000
+        assert conditions['signal_polarity'] == 'low'
+        assert conditions['saturation_value'] == '50'
+        assert float(lane['net_signal']) == -180000
 
         with page.expect_download() as download:
             page.get_by_test_id('quant-excel').click()
         book = load_workbook(io.BytesIO(download.value.path().read_bytes()))
         assert book['TargetA (1s)']['F2'].value == -60000
-        assert book['TargetA (2s)']['F2'].value == 180000
+        assert book['TargetA (2s)']['F2'].value == -180000
         settings = {(title, key): value for title, key, value in book['解析条件'].iter_rows(min_row=2, values_only=True)}
         assert settings['TargetA (2s)', 'capture_id'] == 'C2'
         assert settings['TargetA (2s)', 'source_sha256'] == conditions['source_sha256']
@@ -150,7 +158,7 @@ def test_adjusted_layout_survives_preview_chain_and_preserves_existing_group(dis
         stored.image_sets[0].capture_ids.append(capture_id)
     P.save_project(stored, location, stored.project_revision)
     initial, first = start(client, client.get('/api/project').json())
-    initial = configure(client, initial, first['group_id'], lanes=LANES)
+    initial = configure(client, initial, first['group_id'], lanes=LANES, saturation_value=65535)
     initial, older = start(client, initial, capture_id='C2')
     older_id = older['group_id']
     old_lanes = [dict(lane, x=lane['x'] + 2, background_y=10) for lane in LANES]
@@ -213,6 +221,7 @@ def test_adjusted_layout_survives_preview_chain_and_preserves_existing_group(dis
         created = request.get(url + '/api/project').json()['quantification_groups'][-1]
         assert (created['capture_id'], created['source_asset_id'], created['frame_id']) == ('C2', 'RAW2', 'F2')
         assert created['results'] is None and created['group_id'] != older_id
+        assert created['saturation_value'] == 65535 and older['saturation_value'] is None
         calculate.click()
         expect(csv_link).to_be_visible()
         current = group_of(request.get(url + '/api/project').json(), created['group_id'])

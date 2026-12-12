@@ -151,6 +151,32 @@ def raw_display_range(raw: np.ndarray) -> tuple[int, int]:
     return int(raw.min()), int(raw.max())
 
 
+def overlay_png(project, root, group):
+    """Render the saved ROI frame without resampling any measurement pixels."""
+    import io
+    import cv2
+    from PIL import Image, ImageDraw
+    from wb.geometry import warp
+
+    raw = load(project, root, group)
+    frame = validate(raw, group)
+    low, high = raw_display_range(raw)
+    if high > low:
+        preview = ((raw.astype(np.float64) - low) * 255 / (high - low)).astype(np.uint8)
+    else:
+        preview = np.zeros_like(raw, dtype=np.uint8)
+    if frame.degrees:
+        preview = warp(preview, frame.transform, frame.width, frame.height, interpolation=cv2.INTER_NEAREST)
+    image = Image.fromarray(preview).convert('RGB')
+    draw = ImageDraw.Draw(image)
+    for lane in group.lanes:
+        for x, y, color in ((lane.x, lane.y, (0, 210, 220)), (lane.background_x, lane.background_y, (255, 181, 36))):
+            draw.rectangle((x, y, x + group.width_px - 1, y + group.height_px - 1), outline=color)
+    output = io.BytesIO()
+    image.save(output, format='PNG')
+    return output.getvalue()
+
+
 def current(project, root, g, *, include_display_range=False):
     from wb.quantification_placement import view_angle
     info = dict(width=0, height=0)

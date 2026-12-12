@@ -273,6 +273,17 @@ def create_app(project_dir):
         except Exception as exc:
             raise_http(exc)
 
+    @app.get('/api/quantification_overlay/{group_id}.png')
+    def quantification_overlay(group_id: str, revision: int | None = None):
+        try:
+            Q, p, g = quantification_context(group_id)
+            if revision is not None:
+                require_analysis_revision(p, revision)
+            return Response(Q.overlay_png(p, location.parent, g), media_type='image/png',
+                            headers={'Content-Disposition': 'attachment; filename="quantification-rois.png"', 'Cache-Control': 'no-store'})
+        except (ValueError, OSError) as exc:
+            raise_http(exc)
+
     @app.get('/api/quantification_csv/{group_id}')
     def quantification_csv(group_id: str):
         try:

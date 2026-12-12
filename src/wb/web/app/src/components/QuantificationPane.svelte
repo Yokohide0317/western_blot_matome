@@ -24,6 +24,7 @@
   export let onsettings;            // patch for update_quantification
   export let onlane;                // (laneId, change, immediate)
   export let oncompute;
+  export let onbatch;
   export let ondelete;
   export let onplace;
   export let onexcel;
@@ -71,6 +72,14 @@
   $: sourceReady = rawAvailable && info?.width > 0 && info?.height > 0 && !infoError;
   $: current = sourceReady && !!results && info?.results_current === true && !pending && !busy && !formChanged;
   $: canCompute = sourceReady && !formChanged && !busy && !pending;
+  let batchIds = [];
+  $: batchGroupId = group?.group_id;
+  $: { batchGroupId; batchIds = []; }
+  $: chosenCaptures = captures.filter(c => batchIds.includes(c.capture_id)).map(c => c.capture_id);
+
+  async function runBatch() {
+    if (await onbatch(chosenCaptures)) batchIds = [];
+  }
   $: allComputed = (project.quantification_groups || []).length > 0 && project.quantification_groups.every(g => g.results);
 
   function saveSettings() {
@@ -165,6 +174,21 @@
         {:else if pending}<span class="help" role="status">位置を保存中</span>{/if}
         {#if formChanged}<span class="help" role="status">計算設定を保存してください。</span>{/if}
       </div>
+      {#if captures.length > 1}
+        {#key group.group_id}
+          <details>
+            <summary>複数露光を一括定量</summary>
+            <p class="help">現在の枠と計算設定を使います。ほかの露光の結果は新しいグループに保存します。</p>
+            <fieldset disabled={!canCompute}>
+              <legend>計算する露光（2件以上）</legend>
+              {#each captures as capture (capture.capture_id)}
+                <label><input type="checkbox" bind:group={batchIds} value={capture.capture_id}> {seconds(capture)}</label>
+              {/each}
+            </fieldset>
+            <button disabled={!canCompute || chosenCaptures.length < 2} on:click={runBatch}>選んだ露光を計算</button>
+          </details>
+        {/key}
+      {/if}
       {#if !allComputed && project.quantification_groups.length > 1}<p class="help">未計算の定量があります。全件を計算するとExcelにまとめて出力できます。</p>{/if}
       {#if !results}
         <p class="empty-note" data-testid="quant-results-empty">未計算です。</p>

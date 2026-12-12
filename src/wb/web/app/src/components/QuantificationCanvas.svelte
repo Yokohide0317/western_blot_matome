@@ -5,6 +5,7 @@
   import Icon from './Icon.svelte';
   export let layout = null;
   export let panelId = '';
+  export let captureId = '';
   export let selectionKey = '';
   export let editable = false;
   export let image = null;       // {width, height} from the server, never from the browser
@@ -29,7 +30,10 @@
   const MAX_ZOOM = 40;
   let inverted = true; // Display preference only; never sent to the measurement API.
   let showSaturation = false, saturationError = '';
-  let svg, roiLayer, vb = null, viewerWidth = 1, viewerHeight = 1, drag = null, pan = null, resetKey = '', broken = false;
+  let svg, roiLayer, vb = null, viewerWidth = 1, viewerHeight = 1, drag = null, pan = null, broken = false;
+  let viewportContext = null, zoomLocked = false;
+  let displayMode = 'auto', commonRange = null, manualRange = [0, 65535];
+  let manualLower = 0, manualUpper = 65535, rangeError = '';
 
   $: baseSize = {width: layout?.width_px ?? 1, height: layout?.height_px ?? 1};
   $: size = resizePreview?.size || baseSize;
@@ -41,9 +45,44 @@
   $: zoom = whole.width / view.width;
   $: issues = overlapIssues(visibleLanes, size);
   $: selectedLane = visibleLanes.find(l => l.lane_id === selectedLaneId);
-  $: nextKey = `${panelId}:${whole.width}:${whole.height}:${orientation?.rotation_deg ?? 0}`;
-  $: if (image && nextKey !== resetKey) { resetKey = nextKey; vb = null; }
-  $: if (imageUrl) broken = false;
+  $: if (image) vb = syncViewport({panelId, captureId, whole, angle: orientation?.rotation_deg ?? 0});
+  $: displayRange = displayMode === 'common' ? commonRange : displayMode === 'manual' ? manualRange : null;
+  $: displayUrl = imageUrl && displayRange ? `${imageUrl}&lower=${displayRange[0]}&upper=${displayRange[1]}` : imageUrl;
+  $: if (displayUrl) broken = false;
+
+  function syncViewport(next) {
+    const previous = viewportContext;
+    viewportContext = next;
+    if (!previous || previous.panelId !== next.panelId) return null;
+    const changedExposure = previous.captureId !== next.captureId;
+    const changedSize = previous.whole.width !== next.whole.width || previous.whole.height !== next.whole.height;
+    if (changedExposure && zoomLocked) {
+      if (vb && changedSize) {
+        const sx = next.whole.width / previous.whole.width, sy = next.whole.height / previous.whole.height;
+        return {x: vb.x * sx, y: vb.y * sy, width: vb.width * sx, height: vb.height * sy};
+      }
+      return vb;
+    }
+    return changedExposure || changedSize || previous.angle !== next.angle ? null : vb;
+  }
+
+  function setDisplayMode(mode) {
+    if (mode === 'common') {
+      const [lo, hi] = image.display_range;
+      commonRange = hi > lo ? [lo, hi] : lo < 65535 ? [lo, lo + 1] : [65534, 65535];
+    }
+    displayMode = mode;
+    rangeError = '';
+  }
+
+  function applyManualRange() {
+    if (!Number.isInteger(manualLower) || !Number.isInteger(manualUpper) || manualLower < 0 || manualUpper > 65535 || manualLower >= manualUpper) {
+      rangeError = '0〜65535の整数を入力し、上限を下限より大きくしてください';
+      return;
+    }
+    manualRange = [manualLower, manualUpper];
+    rangeError = '';
+  }
 
   function svgPoint(event, layer = svg) {
     const point = svg.createSVGPoint();
@@ -201,6 +240,7 @@
       <button class="view" aria-label="全体" title="画像全体を表示" aria-pressed={!vb} disabled={!image} on:click={() => vb = null}><Icon name="zoom-whole"/></button>
       <button class="view" aria-label="選択レーンに寄る" title="選択レーンに寄る" disabled={!selectedLane} on:click={focusLane}><Icon name="zoom-membrane"/></button>
     </div>
+    <button class="invert" aria-pressed={zoomLocked} disabled={!image} on:click={() => zoomLocked = !zoomLocked}>露光間でズームを固定</button>
     <button class="invert" aria-pressed={inverted} disabled={!image || !!loadError || broken}
       title="表示だけを反転します。定量値と信号の向きは変わりません。" on:click={() => inverted = !inverted}>白黒反転</button>
     <button class="invert" aria-pressed={showSaturation} disabled={!image || !!loadError || broken}
@@ -210,6 +250,24 @@
     <span class="legend" aria-hidden="true"><i class="swatch band"></i>バンド <i class="swatch bg"></i>背景</span>
     <span class="grow"></span>
     {#if image}<span class="pill" aria-label="表示倍率">{zoom.toFixed(1)}×</span>{/if}
+  </div>
+  <div class="bar" role="group" aria-label="画像の明暗">
+    <label>明暗の範囲
+      <select value={displayMode} disabled={!image?.display_range} on:change={event => setDisplayMode(event.currentTarget.value)}>
+        <option value="auto">自動（露光ごと）</option>
+        <option value="common">共通（現在の自動範囲を固定）</option>
+        <option value="manual">手動</option>
+      </select>
+    </label>
+    {#if displayRange}<span class="pill">表示範囲: {displayRange[0]}〜{displayRange[1]}</span>{/if}
+    {#if displayMode === 'manual'}
+      <form class="range" novalidate on:submit|preventDefault={applyManualRange}>
+        <label>下限 <input aria-label="明暗の下限" type="number" min="0" max="65535" step="1" bind:value={manualLower}></label>
+        <label>上限 <input aria-label="明暗の上限" type="number" min="0" max="65535" step="1" bind:value={manualUpper}></label>
+        <button type="submit">明暗の範囲を適用</button>
+        {#if rangeError}<span class="warning" role="alert">{rangeError}</span>{/if}
+      </form>
+    {/if}
   </div>
   {#if editable}
     <div class="bar" role="group" aria-label="枠の一括編集">
@@ -226,7 +284,7 @@
       <svg bind:this={svg} class="canvas" class:zoomed={!!vb} class:panning={!!pan} viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} preserveAspectRatio="xMidYMid meet"
         bind:clientWidth={viewerWidth} bind:clientHeight={viewerHeight} data-zoom={zoom.toFixed(3)} aria-label="定量用の元画像" role="group" use:wheelZoom
         on:pointerdown={startPan} on:pointermove={movePan} on:pointerup={endPan} on:pointercancel={endPan} on:lostpointercapture={endPan} on:dblclick={() => vb = null}>
-        <image preserveAspectRatio="none" class:inverted class:crisp={zoom > 4} href={imageUrl}
+        <image preserveAspectRatio="none" class:inverted class:crisp={zoom > 4} href={displayUrl}
           width={orientation?.raw_width ?? image.width} height={orientation?.raw_height ?? image.height}
           transform={orientation ? svgMatrix(orientation.raw_matrix) : undefined} on:error={() => broken = true}/>
         {#if showSaturation && saturationUrl && !broken}
@@ -282,6 +340,8 @@
 <style>
   .quant-canvas { display: flex; flex-direction: column; min-height: 0; height: 100%; }
   .bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; border-bottom: 1px solid var(--border); background: #fff; }
+  .bar label, .range { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .range input { width: 7em; }
   .grow { flex: 1; }
   .invert { font-size: var(--text-meta); }
   .invert[aria-pressed='true'] { background: var(--teal); color: #fff; border-color: var(--teal); }

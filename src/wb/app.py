@@ -13,7 +13,9 @@ from fastapi.staticfiles import StaticFiles
 from wb import api, project, rendering
 from wb.geometry import fit_lane_centers, lane_crop_x
 from wb.readiness import REASON_TEXT
-from wb.quantification_analysis import NormalizationRequest, RelativeRequest, normalization, relative_values
+from wb.quantification_analysis import (
+    ExposurePlotRequest, NormalizationRequest, RelativeRequest, exposure_points, normalization, relative_values,
+)
 
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -188,6 +190,15 @@ def create_app(project_dir):
             _, p, group = quantification_context(group_id)
             require_analysis_revision(p, payload.revision)
             return {'rows': relative_values(p, location.parent, group, payload.reference_lane_id)}
+        except (ValueError, OSError) as exc:
+            raise_http(exc)
+
+    @app.post('/api/quantification_exposure_plot/{group_id}')
+    def quantification_exposure_plot(group_id: str, payload: ExposurePlotRequest):
+        try:
+            _, p, group = quantification_context(group_id)
+            require_analysis_revision(p, payload.revision)
+            return {'points': exposure_points(p, location.parent, group, payload.selections)}
         except (ValueError, OSError) as exc:
             raise_http(exc)
 

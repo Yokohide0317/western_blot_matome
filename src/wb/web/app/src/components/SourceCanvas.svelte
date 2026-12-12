@@ -1,7 +1,7 @@
 <script>
   import { frameUrl, isIncluded } from '../lib/api.js';
   import { apply, inverse, identity, rotation, cropPolygon, rotationSettings, svgMatrix, pointsAttribute } from '../lib/coordinates.js';
-  import { dragTop, dragBottom, dragLeft, dragRight, dragAngle, draftBox, turnBetween, zoomedView, minHeight, minWidth } from '../lib/editing.js';
+  import { dragTop, dragBottom, dragLeft, dragRight, wrapAngle, draftBox, turnBetween, zoomedView, minHeight, minWidth } from '../lib/editing.js';
   import { regionDisplayPoints } from '../lib/regionMapping.js';
   import { effectiveMarkerRect, dragMarker } from '../lib/markers.js';
   import Icon from './Icon.svelte';
@@ -16,6 +16,7 @@
   export let onselect;
   export let onselectregion;
   export let onsave;
+  export let onsaveangle = null;
   export let onaddmembrane;
   export let onaddselection;
   export let ondrag;
@@ -34,7 +35,11 @@
   $: fallbackFrame = find(project.frames, 'source_asset_id', fallbackCapture?.presentation_source_asset_id) || project.frames[0] || null;
   $: refFrame = find(project.frames, 'frame_id', dg?.reference_frame_id || region?.geometry?.frame_id || region?.reference_frame_id) || fallbackFrame;
   $: rotationTransform = find(project.transforms, 'transform_id', dg?.reference_to_rectified_transform_id);
-  $: settings = refFrame && dg?.crop_rect ? rotationSettings(rotationTransform?.matrix || identity(), rotationTransform?.evidence, refFrame) : {degrees: 0, center: [0, 0]};
+  $: savedMatrix = rotationTransform?.matrix || identity();
+  $: settings = refFrame && dg?.crop_rect ? rotationSettings(savedMatrix, rotationTransform?.evidence, refFrame) : {degrees: 0, center: [0, 0]};
+  $: pivot = dg?.crop_rect ? apply(inverse(savedMatrix), [
+    (dg.crop_rect.x0 + dg.crop_rect.x1) / 2, (dg.crop_rect.y0 + dg.crop_rect.y1) / 2,
+  ]) : [0, 0];
   $: registration = find(project.marker_registrations, 'marker_registration_id', panel?.marker_registration_id)
     || find(project.marker_registrations, 'membrane_region_id', panel?.region_id);
   $: markerTransform = (registration?.transform_id ? find(project.transforms, 'transform_id', registration.transform_id) : null)
@@ -89,7 +94,12 @@
     };
   }
   $: liveRect = dg?.crop_rect ? {x0: live.left, x1: live.right, y0: live.top, y1: live.bottom} : null;
-  $: chosen = canMap && liveRect ? toDisplay(cropPolygon(liveRect, rotation(live.angle, settings.center))) : null;
+  // Rotate the already mapped selection by a delta about its actual center.
+  // Keep the saved coordinate system for drawing and resizing until the angle is saved.
+  $: previewTurn = rotation(settings.degrees - live.angle, pivot);
+  const shape = (rect, matrix, turn, map) => cropPolygon(rect, matrix).map(p => apply(map, apply(turn, p)));
+  $: savedPoints = canMap && dg?.crop_rect ? cropPolygon(dg.crop_rect, savedMatrix).map(p => apply(display.toDisplay, p)) : null;
+  $: chosen = canMap && liveRect ? shape(liveRect, savedMatrix, previewTurn, display.toDisplay) : null;
   // The marker is edited on the Color/overlay view, in the Selection's rectified frame like the crop.
   // Only x is its own; its top and bottom are the band crop's, so those handles move the crop.
   $: savedMarker = effectiveMarkerRect(project, panel);
@@ -101,7 +111,7 @@
     markerLive = rect;
   }
   $: markerCrop = canMap && mode !== 'lum' && stage === 'band' && markerLive && liveRect
-    ? toDisplay(cropPolygon({x0: markerLive.x0, x1: markerLive.x1, y0: live.top, y1: live.bottom}, rotation(live.angle, settings.center)))
+    ? shape({x0: markerLive.x0, x1: markerLive.x1, y0: live.top, y1: live.bottom}, savedMatrix, previewTurn, display.toDisplay)
     : null;
   $: markerShown = !!markerCrop && !!onmarker && !drawMode && !!dg?.crop_rect;
   $: markerEditable = markerShown && !busy;
@@ -125,6 +135,12 @@
   })).filter(membrane => membrane.points);
 
   $: handles = showHandles && chosen ? handlePoints(chosen, scale) : null;
+  $: rotateHandle = handles ? keepHandleVisible(handles.rotate, view, scale) : null;
+  function keepHandleVisible([x, y], view, scale) {
+    const mx = Math.min(10 / scale, view.width / 2), my = Math.min(10 / scale, view.height / 2);
+    return [Math.max(view.x + mx, Math.min(view.x + view.width - mx, x)),
+      Math.max(view.y + my, Math.min(view.y + view.height - my, y))];
+  }
   function handlePoints(poly, scale) {
     const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     const center = mid(poly[0], poly[2]), right = mid(poly[1], poly[2]), left = mid(poly[0], poly[3]);
@@ -142,7 +158,16 @@
   }
   $: focus = membranes.find(m => m.selected)?.points;
   $: whole = {x: 0, y: 0, width: display.frame?.width || 1, height: display.frame?.height || 1};
-  $: base = fit === 'membrane' && focus ? focusBounds(focus) : whole;
+  $: baseFit = fit === 'membrane' && focus ? focusBounds(focus) : whole;
+  // The fit follows the saved crop, never the moving handle during a gesture.
+  $: base = stage === 'band' && savedPoints ? includeSelection(baseFit, savedPoints) : baseFit;
+  function includeSelection(bounds, points) {
+    const x = Math.min(bounds.x, ...points.map(p => p[0]));
+    const y = Math.min(bounds.y, ...points.map(p => p[1]));
+    const right = Math.max(bounds.x + bounds.width, ...points.map(p => p[0]));
+    const bottom = Math.max(bounds.y + bounds.height, ...points.map(p => p[1]));
+    return {x, y, width: right - x, height: bottom - y};
+  }
   $: fitMode = fit === 'membrane' && focus ? 'membrane' : 'frame';
   $: view = vb || base;
   $: scale = Math.min(viewerWidth / view.width, viewerHeight / view.height) || 1;
@@ -197,11 +222,11 @@
     }
   }
 
-  async function saveCurrentGeometry(angleValue) {
+  async function saveCurrentGeometry() {
     if (!panel || !dg?.crop_rect) return false;
     const ok = await onsave(panel.panel_id, {
       reference_frame_id: dg.reference_frame_id,
-      rotation_deg: angleValue,
+      rotation_deg: settings.degrees,
       rotation_center: settings.center,
       crop_rect: {x0: live.left, y0: live.top, x1: live.right, y1: live.bottom},
       target_width_px: dg.target_width_px,
@@ -211,19 +236,17 @@
     return ok;
   }
   async function setAngle(target) {
-    if (!panel || !dg?.crop_rect || !refFrame || busy) return;
-    const state = {rect: dg.crop_rect, left: live.left, right: live.right, top: live.top, bottom: live.bottom, angle: live.angle};
-    const clamped = Number(dragAngle(target, state, settings.center, refFrame).toFixed(2));
-    live = {...live, angle: clamped};
-    if (Math.abs(clamped - settings.degrees) < 1e-4) return;
-    await saveCurrentGeometry(clamped);
+    if (!panel || !dg?.crop_rect || !onsaveangle || busy) return;
+    const degrees = Number(wrapAngle(target).toFixed(2));
+    live = {...live, angle: degrees};
+    if (Math.abs(wrapAngle(degrees - settings.degrees)) < 1e-4) return;
+    if (!(await onsaveangle(panel.panel_id, degrees))) syncLive(liveKey, true);
   }
   const stepAngle = delta => setAngle(live.angle + delta);
   function scrubAngle(event) {
     if (!dg?.crop_rect || !refFrame) return;
     ondrag(true);
-    const state = {rect: dg.crop_rect, left: live.left, right: live.right, top: live.top, bottom: live.bottom, angle: live.angle};
-    live = {...live, angle: dragAngle(Number(event.currentTarget.value), state, settings.center, refFrame)};
+    live = {...live, angle: Number(event.currentTarget.value)};
   }
   async function commitScrubAngle() {
     ondrag(false);
@@ -240,8 +263,7 @@
     if (!(editable || (fromMarker && markerEditable)) || event.button !== 0) return;
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
-    const point = referencePoint(event), rectified = apply(rotation(live.angle, settings.center), point);
-    const pivot = settings.center;
+    const point = referencePoint(event), rectified = apply(savedMatrix, point);
     const grab = kind === 'top' ? live.top - rectified[1]
       : kind === 'bottom' ? live.bottom - rectified[1]
       : kind === 'left' ? live.left - rectified[0]
@@ -254,10 +276,9 @@
     const point = referencePoint(event), center = settings.center;
     const state = {rect: dg.crop_rect, left: live.left, right: live.right, top: live.top, bottom: live.bottom, angle: live.angle, min: drag.min, minW: drag.minW};
     if (drag.kind === 'rotate') {
-      const pivot = Math.hypot(point[0] - center[0], point[1] - center[1]) > 1e-6;
-      if (!pivot) return;
-      const turn = turnBetween(drag.angle, Math.atan2(point[1] - center[1], point[0] - center[0]));
-      live = {...live, angle: dragAngle(drag.start.angle - turn, state, center, refFrame)};
+      if (Math.hypot(point[0] - pivot[0], point[1] - pivot[1]) <= 1e-6) return;
+      const turn = turnBetween(drag.angle, Math.atan2(point[1] - pivot[1], point[0] - pivot[0]));
+      live = {...live, angle: wrapAngle(drag.start.angle - turn)};
     } else if (drag.kind === 'left' || drag.kind === 'right') {
       const x = apply(rotation(live.angle, center), point)[0] + drag.grab;
       live = drag.kind === 'left' ? {...live, left: dragLeft(x, state, center, refFrame)} : {...live, right: dragRight(x, state, center, refFrame)};
@@ -271,8 +292,8 @@
   async function endHandle() {
     const finished = drag;
     if (finished.moved) {
-      const ok = await saveCurrentGeometry(live.angle);
-      if (!ok) { drag = null; syncLive(liveKey, true); }
+      if (finished.kind === 'rotate') await setAngle(live.angle);
+      else await saveCurrentGeometry();
     }
     drag = null;
     ondrag(false);
@@ -317,7 +338,7 @@
     }
     const center = settings.center, size = event.shiftKey ? 10 : 1;
     const state = {rect: dg.crop_rect, left: live.left, right: live.right, top: live.top, bottom: live.bottom, angle: live.angle, min: drag.min, minW: drag.minW};
-    if (kind === 'rotate') live = {...live, angle: dragAngle(live.angle + delta * size / 10, state, center, refFrame)};
+    if (kind === 'rotate') live = {...live, angle: wrapAngle(live.angle + delta * size / 10)};
     else if (kind === 'left') live = {...live, left: dragLeft(live.left + delta * size, state, center, refFrame)};
     else if (kind === 'right') live = {...live, right: dragRight(live.right + delta * size, state, center, refFrame)};
     else if (kind === 'top') live = {...live, top: dragTop(live.top + delta * size, state, center, refFrame)};
@@ -511,7 +532,7 @@
           {/each}
         {/if}
         {#if handles}
-          <line class="stem" x1={handles.edge[0]} y1={handles.edge[1]} x2={handles.rotate[0]} y2={handles.rotate[1]} vector-effect="non-scaling-stroke"/>
+          <line class="stem" x1={handles.edge[0]} y1={handles.edge[1]} x2={rotateHandle[0]} y2={rotateHandle[1]} vector-effect="non-scaling-stroke"/>
           {#each [['left', handles.left], ['right', handles.right]] as [kind, point]}
             <rect class={`side-handle ${kind}`} data-side-handle={kind} x={point[0] - 4 / scale} y={point[1] - 9 / scale}
               width={8 / scale} height={18 / scale} rx={2.5 / scale} vector-effect="non-scaling-stroke"
@@ -519,7 +540,7 @@
               aria-valuemin={0} aria-valuemax={Math.round(refFrame?.width || 0)} aria-valuenow={Math.round(live[kind])}
               on:pointerdown={event => startHandle(kind, event)} on:keydown={event => keyHandle(kind, event)} on:blur={keyRelease}/>
           {/each}
-          {#each [['top', handles.top], ['bottom', handles.bottom], ['rotate', handles.rotate]] as [kind, point]}
+          {#each [['top', handles.top], ['bottom', handles.bottom], ['rotate', rotateHandle]] as [kind, point]}
             <circle class={`handle ${kind}`} data-handle={kind} cx={point[0]} cy={point[1]} r={8 / scale} vector-effect="non-scaling-stroke"
               role="slider" tabindex="0" aria-label={handleNames[kind]} aria-orientation={kind === 'rotate' ? 'horizontal' : 'vertical'}
               aria-valuemin={kind === 'rotate' ? -180 : 0} aria-valuemax={kind === 'rotate' ? 180 : Math.round(refFrame?.height || 0)}

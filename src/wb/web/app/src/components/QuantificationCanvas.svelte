@@ -1,9 +1,11 @@
 <script>
   import { zoomedView } from '../lib/editing.js';
+  import { apply, svgMatrix } from '../lib/coordinates.js';
   import { arrowDelta, overlapIssues, resizeFromDrag } from '../lib/quantification.js';
   import Icon from './Icon.svelte';
-  // Raw-pixel view of one quantification group. Every coordinate here is a full-resolution raw pixel.
-  export let group = null;
+  export let layout = null;
+  export let panelId = '';
+  export let editable = false;
   export let image = null;       // {width, height} from the server, never from the browser
   export let imageUrl = '';
   export let lanes = [];
@@ -21,24 +23,26 @@
 
   const MAX_ZOOM = 40;
   let inverted = true; // Display preference only; never sent to the measurement API.
-  let svg, vb = null, viewerWidth = 1, viewerHeight = 1, drag = null, pan = null, resetKey = '', broken = false;
+  let svg, roiLayer, vb = null, viewerWidth = 1, viewerHeight = 1, drag = null, pan = null, resetKey = '', broken = false;
 
-  $: baseSize = {width: group?.width_px ?? 1, height: group?.height_px ?? 1};
+  $: baseSize = {width: layout?.width_px ?? 1, height: layout?.height_px ?? 1};
   $: size = resizePreview?.size || baseSize;
   $: visibleLanes = resizePreview?.lanes || lanes;
-  $: whole = {x: 0, y: 0, width: image?.width || 1, height: image?.height || 1};
+  $: orientation = image?.view;
+  $: whole = {x: 0, y: 0, width: orientation?.width || image?.width || 1, height: orientation?.height || image?.height || 1};
   $: view = vb || whole;
   $: scale = Math.min(viewerWidth / view.width, viewerHeight / view.height) || 1;
   $: zoom = whole.width / view.width;
   $: issues = overlapIssues(visibleLanes, size);
   $: selectedLane = visibleLanes.find(l => l.lane_id === selectedLaneId);
-  $: if (`${group?.group_id}:${image?.width}x${image?.height}` !== resetKey) { resetKey = `${group?.group_id}:${image?.width}x${image?.height}`; vb = null; broken = false; }
+  $: nextKey = `${panelId}:${whole.width}:${whole.height}:${orientation?.rotation_deg ?? 0}`;
+  $: if (image && nextKey !== resetKey) { resetKey = nextKey; vb = null; }
   $: if (imageUrl) broken = false;
 
-  function svgPoint(event) {
+  function svgPoint(event, layer = svg) {
     const point = svg.createSVGPoint();
     point.x = event.clientX; point.y = event.clientY;
-    const mapped = point.matrixTransform(svg.getScreenCTM().inverse());
+    const mapped = point.matrixTransform(layer.getScreenCTM().inverse());
     return [mapped.x, mapped.y];
   }
   function wheelZoom(node) {
@@ -54,10 +58,13 @@
   }
   function focusLane() {
     if (!selectedLane || !image) return;
-    const xs = [selectedLane.x, selectedLane.background_x], ys = [selectedLane.y, selectedLane.background_y];
+    const corners = [[selectedLane.x, selectedLane.y], [selectedLane.background_x, selectedLane.background_y]]
+      .flatMap(([x, y]) => [[x,y], [x+size.width,y], [x,y+size.height], [x+size.width,y+size.height]])
+      .map(point => orientation ? apply(orientation.roi_matrix, point) : point);
+    const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
     const margin = Math.max(size.width, size.height) * 1.5;
-    const x0 = Math.max(0, Math.min(...xs) - margin), x1 = Math.min(image.width, Math.max(...xs) + size.width + margin);
-    const y0 = Math.max(0, Math.min(...ys) - margin), y1 = Math.min(image.height, Math.max(...ys) + size.height + margin);
+    const x0 = Math.max(0, Math.min(...xs) - margin), x1 = Math.min(whole.width, Math.max(...xs) + margin);
+    const y0 = Math.max(0, Math.min(...ys) - margin), y1 = Math.min(whole.height, Math.max(...ys) + margin);
     const aspect = viewerWidth / viewerHeight;
     let width = Math.max(x1 - x0, (y1 - y0) * aspect), height = width / aspect;
     width = Math.min(width, whole.width); height = Math.min(height, whole.height);
@@ -65,19 +72,27 @@
       y: Math.min(Math.max(0, (y0 + y1) / 2 - height / 2), whole.height - height), width, height};
   }
 
-  // Dragging a box: it follows the pointer by whole raw pixels and is clamped by the owner.
+  // Arrow keys follow the screen axes, even when a saved ROI is shown at a new angle.
+  function roiArrow(event) {
+    const delta = arrowDelta(event);
+    if (!delta || !orientation) return delta;
+    const [[a,b], [c,d]] = orientation.roi_matrix;
+    return [a*delta[0] + c*delta[1], b*delta[0] + d*delta[1]].map(Math.round);
+  }
+
+  // Convert pointer coordinates back to the fixed measurement frame before editing.
   function startBox(event, lane, kind) {
-    if (event.button !== 0 || resize || busy) return;
+    if (!editable || event.button !== 0 || resize || busy) return;
     event.preventDefault(); event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.focus({preventScroll: true});
     onselect(lane.lane_id);
-    drag = {laneId: lane.lane_id, kind, from: svgPoint(event), x: kind === 'band' ? lane.x : lane.background_x, y: kind === 'band' ? lane.y : lane.background_y, moved: false};
+    drag = {laneId: lane.lane_id, kind, from: svgPoint(event, roiLayer), x: kind === 'band' ? lane.x : lane.background_x, y: kind === 'band' ? lane.y : lane.background_y, moved: false};
     ondrag(true);
   }
   function moveBox(event) {
     if (!drag) return;
-    const [px, py] = svgPoint(event);
+    const [px, py] = svgPoint(event, roiLayer);
     drag.moved = true;
     onedit(drag.laneId, drag.kind, drag.x + (px - drag.from[0]), drag.y + (py - drag.from[1]));
   }
@@ -89,8 +104,8 @@
     if (moved) oncommit();
   }
   function keyBox(event, lane, kind) {
-    if (resize || busy) return;
-    const delta = arrowDelta(event);
+    if (!editable || resize || busy) return;
+    const delta = roiArrow(event);
     if (!delta) return;
     event.preventDefault();
     onnudge(lane.lane_id, kind, delta[0], delta[1]);
@@ -101,13 +116,13 @@
     event.preventDefault(); event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.focus({preventScroll: true});
-    resize = {horizontal, vertical, from: svgPoint(event), size: {...baseSize}, lanes: lanes.map(l => ({...l}))};
+    resize = {horizontal, vertical, from: svgPoint(event, roiLayer), size: {...baseSize}, lanes: lanes.map(l => ({...l}))};
     ondrag(true);
   }
   function moveResize(event) {
     if (!resize) return;
     event.stopPropagation();
-    const [x,y] = svgPoint(event);
+    const [x,y] = svgPoint(event, roiLayer);
     resizePreview = resizeFromDrag(resize.lanes, resize.size, image, resize.horizontal, resize.vertical, x-resize.from[0], y-resize.from[1]);
   }
   async function endResize(event) {
@@ -126,7 +141,7 @@
   function keyResize(event, horizontal, vertical) {
     event.stopPropagation();
     if (busy || resize) return;
-    const delta = arrowDelta(event);
+    const delta = roiArrow(event);
     if (!delta) return;
     event.preventDefault();
     const next = resizeFromDrag(lanes, baseSize, image, horizontal, vertical, ...delta).size;
@@ -166,22 +181,25 @@
     {#if image}<span class="pill" aria-label="表示倍率">{zoom.toFixed(1)}×</span>{/if}
   </div>
   <div class="stage">
-    {#if group && image && !loadError}
+    {#if imageUrl && image && !loadError}
       <svg bind:this={svg} class="canvas" class:zoomed={!!vb} class:panning={!!pan} viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} preserveAspectRatio="xMidYMid meet"
         bind:clientWidth={viewerWidth} bind:clientHeight={viewerHeight} data-zoom={zoom.toFixed(3)} aria-label="定量用の元画像" role="group" use:wheelZoom
         on:pointerdown={startPan} on:pointermove={movePan} on:pointerup={endPan} on:pointercancel={endPan} on:lostpointercapture={endPan} on:dblclick={() => vb = null}>
-        <image preserveAspectRatio="none" class:inverted class:crisp={zoom > 4} href={imageUrl} width={image.width} height={image.height} on:error={() => broken = true}/>
+        <image preserveAspectRatio="none" class:inverted class:crisp={zoom > 4} href={imageUrl}
+          width={orientation?.raw_width ?? image.width} height={orientation?.raw_height ?? image.height}
+          transform={orientation ? svgMatrix(orientation.raw_matrix) : undefined} on:error={() => broken = true}/>
+        <g bind:this={roiLayer} transform={orientation ? svgMatrix(orientation.roi_matrix) : undefined}>
         {#each visibleLanes as lane (lane.lane_id)}
           {#each ['background', 'band'] as kind}
             {@const x = kind === 'band' ? lane.x : lane.background_x}
             {@const y = kind === 'band' ? lane.y : lane.background_y}
             <g class={`roi ${kind}`} class:selected={lane.lane_id === selectedLaneId} class:excluded={lane.excluded} class:warn={!!issues[lane.lane_id]}
               data-lane={lane.lane_id} data-kind={kind} data-x={x} data-y={y}
-              role="button" tabindex="0" aria-roledescription="移動できる枠" aria-label={`${boxName(lane, kind)}${lane.excluded ? '（除外）' : ''}、${boxValue(lane, kind)}。矢印キーで移動、Shiftで10px`}
+              role="button" tabindex={editable ? 0 : -1} aria-disabled={!editable} aria-roledescription={editable ? '移動できる枠' : '引き継ぐ枠'} aria-label={`${boxName(lane, kind)}${lane.excluded ? '（除外）' : ''}、${boxValue(lane, kind)}${editable ? '。矢印キーで移動、Shiftで10px' : ''}`}
               on:pointerdown={event => startBox(event, lane, kind)} on:pointermove={moveBox} on:pointerup={endBox} on:pointercancel={endBox} on:lostpointercapture={endBox}
               on:keydown={event => keyBox(event, lane, kind)} on:focus={() => onselect(lane.lane_id)}>
               <rect {x} {y} width={size.width} height={size.height} vector-effect="non-scaling-stroke"/>
-              {#if lane.lane_id === selectedLaneId}
+              {#if editable && lane.lane_id === selectedLaneId}
                 {#each handles as [horizontal, vertical]}
                   <rect class="resize-handle" data-resize={`${horizontal},${vertical}`} role="button" tabindex="0"
                     aria-label="全レーンの枠サイズを変更" aria-disabled={busy}
@@ -197,10 +215,11 @@
             </g>
           {/each}
         {/each}
+        </g>
       </svg>
     {:else if loadError}<div class="blank" role="alert">{loadError}</div>
-    {:else if group}<div class="blank" role="status">画像を読み込み中</div>
-    {:else}<div class="blank">定量を開始すると、元画像が表示されます</div>{/if}
+    {:else if imageUrl}<div class="blank" role="status">画像を読み込み中</div>
+    {:else}<div class="blank">定量に使う露光を選択してください</div>{/if}
     {#if broken}<div class="blank over" role="alert">定量用の画像を表示できません</div>{/if}
   </div>
   {#if selectedLane}

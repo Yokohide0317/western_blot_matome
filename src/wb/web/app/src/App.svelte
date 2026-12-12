@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { ApiError, request, isIncluded, quantificationSourceUrl, quantificationCsvUrl, quantificationExcelAllUrl, quantificationInfoPath } from './lib/api.js';
+  import { ApiError, request, isIncluded, quantificationSourceUrl, quantificationCaptureInfoPath, quantificationCaptureUrl, quantificationCsvUrl, quantificationExcelAllUrl, quantificationInfoPath } from './lib/api.js';
   import { sameLanes, moveRoi, setRoi, updateLane } from './lib/quantification.js';
   import TopBar from './components/TopBar.svelte';
   import FigurePane from './components/FigurePane.svelte';
@@ -64,7 +64,7 @@
   }
   const mutate = (operation, payload, message) => act(() => request(operation, {...payload, expected_revision: project.project_revision}), message);
 
-  $: historyBusy = busy || dragging || qDraft !== null;
+  $: historyBusy = busy || dragging || qDraft !== null || qFormChanged;
   async function moveHistory(direction) {
     if (historyBusy || !editHistory[`can_${direction}`]) return;
     if (await mutate(direction, {}, direction === 'undo' ? '元に戻しました' : 'やり直しました')) preview = null;
@@ -132,6 +132,7 @@
   const setMarker = (id, range) => mutate('set_marker_x', {panel_id: id, x0: range?.x0 ?? null, x1: range?.x1 ?? null},
     range ? 'マーカーの範囲を保存しました' : 'マーカーを自動に戻しました');
   const saveGeometry = (id, geometry) => mutate('save_panel_edit', {panel_id: id, display_geometry: geometry}, '編集を保存しました');
+  const saveAngle = (id, degrees) => mutate('rotate_selection', {panel_id: id, degrees}, '編集を保存しました');
   const rotateSelection = (id, degrees) => mutate('rotate_panel', {panel_id: id, degrees}, '向きを変更しました');
   async function adopt(captureId) {
     if (await mutate('set_selected_exposure', {panel_id: panel.panel_id, capture_id: captureId}, '採用露光を変更しました')) preview = null;
@@ -152,43 +153,66 @@
   }
   const setEditing = (key, on) => { if (on) editing.add(key); else editing.delete(key); };
 
-  // Quantification (optional third step). ROI positions are full-resolution raw pixels; the server validates every change.
-  let qPanelId = '', qGroupId = '', qLaneId = null, qDraft = null, qTimer, qSaving = false;
-  let qInfo = null, qInfoError = '', qDims = {}, qInfoToken = 0;
+  // ROI positions are in the group's fixed measurement frame, not the current view.
+  let qPanelId = '', qChoice = null, qLaneId = null, qDraft = null, qTimer, qSaving = false;
+  let qView = null, qInfoToken = 0, qFormChanged = false, qSaveError = false;
   $: qGroups = project?.quantification_groups || [];
   $: qPanels = panels.filter(p => figurePanels.includes(p) || qGroups.some(g => g.panel_id === p.panel_id));
   $: if (qPanels.length && !qPanels.some(p => p.panel_id === qPanelId)) qPanelId = qPanels[0].panel_id;
+  $: qPanel = qPanels.find(p => p.panel_id === qPanelId);
   $: qPanelGroups = qGroups.filter(g => g.panel_id === qPanelId);
-  $: if (!qPanelGroups.some(g => g.group_id === qGroupId)) qGroupId = qPanelGroups[0]?.group_id || '';
-  $: qGroup = qGroups.find(g => g.group_id === qGroupId) || null;
-  $: qLanes = qDraft ?? qGroup?.lanes ?? [];
-  $: if (qGroup && !qLanes.some(l => l.lane_id === qLaneId)) qLaneId = qLanes[0]?.lane_id ?? null;
-  $: qImage = qInfo?.group_id === qGroupId ? {width: qInfo.width, height: qInfo.height} : qDims[qGroupId] || null;
+  $: qImageSet = project?.image_sets.find(s => s.image_set_id === qPanel?.image_set_id)
+    || project?.image_sets.find(s => s.image_set_id === project.membrane_regions.find(r => r.region_id === qPanel?.region_id)?.image_set_id);
+  $: qRawSources = new Set((project?.sources || []).filter(s => s.representation_kind === 'analysis_export_candidate' && s.relative_path && s.quant_eligibility !== 'presentation_only' && s.image?.dtype === 'uint16' && ['gray', 'grayscale', 'grey'].includes(s.image?.channels?.toLowerCase())).map(s => s.source_asset_id));
+  $: qCaptures = qPanel ? project.captures.filter(c => (qImageSet ? qImageSet.capture_ids.includes(c.capture_id) : c.capture_id === qPanel.selected_exposure_id) && qRawSources.has(c.analysis_source_asset_id)) : [];
+  $: qChoiceCapture = qChoice?.panelId === qPanelId && (qCaptures.some(c => c.capture_id === qChoice.captureId) || qPanelGroups.some(g => g.capture_id === qChoice.captureId)) ? qChoice.captureId : '';
+  $: qCaptureId = qChoiceCapture || qPanelGroups[0]?.capture_id
+    || qCaptures.find(c => c.capture_id === qPanel?.selected_exposure_id)?.capture_id || qCaptures[0]?.capture_id || '';
+  $: qCaptureGroups = qPanelGroups.filter(g => g.capture_id === qCaptureId);
+  // A dropdown choice is a preview, not a request to open a saved group.
+  $: qGroup = qChoiceCapture ? qCaptureGroups.find(g => g.group_id === qChoice.groupId) : qCaptureGroups[0];
+  $: qLayoutGroupId = qChoiceCapture ? qChoice.layoutGroupId : null;
+  $: qLayout = qGroup || qInfo?.layout;
+  $: qLanes = qDraft ?? qLayout?.lanes ?? [];
+  $: if (qLayout && !qLanes.some(l => l.lane_id === qLaneId)) qLaneId = qLanes[0]?.lane_id ?? null;
+  $: qInfoPath = qGroup ? quantificationInfoPath(qGroup.group_id) : qCaptureId ? quantificationCaptureInfoPath(qCaptureId, qPanelId, qLayoutGroupId) : '';
+  $: qInfo = qView?.path === qInfoPath && qView.revision === project?.project_revision ? qView.info : null;
+  $: qInfoError = qView?.path === qInfoPath && qView.revision === project?.project_revision ? qView.error : '';
+  $: qImage = qView?.path === qInfoPath && qView.roiAngle === qGroup?.roi_rotation_deg ? qView.info : null;
+  $: qImageUrl = qGroup ? quantificationSourceUrl(qGroup) : qCaptureId ? quantificationCaptureUrl(qCaptureId, project?.project_revision) : '';
   $: qSize = {width: qGroup?.width_px ?? 1, height: qGroup?.height_px ?? 1};
-  $: setEditing('quant', qDraft !== null);
-  $: loadQuantInfo(stage === 'quantification' ? qGroup : null, project?.project_revision);
-  async function loadQuantInfo(group, revision) {
+  $: setEditing('quant', qDraft !== null || qFormChanged);
+  $: loadQuantInfo(stage === 'quantification' ? qInfoPath : '', project?.project_revision, qGroup?.roi_rotation_deg);
+  async function loadQuantInfo(path, revision, roiAngle) {
     const token = ++qInfoToken;
-    if (!group) { qInfo = null; qInfoError = ''; return; }
-    const id = group.group_id;
-    // Dimensions never change for a group; only a saved result needs its freshness checked again.
-    if (qDims[id] && !group.results) { qInfo = {...qDims[id], group_id: id, results_current: false}; qInfoError = ''; return; }
+    if (!path) { qView = null; return; }
     try {
-      const info = await request(quantificationInfoPath(id));
+      const info = await request(path);
       if (token !== qInfoToken) return;
-      if (!(info.width > 0 && info.height > 0)) { qInfo = null; qInfoError = info.reason || '元画像を確認できません'; return; }
-      qDims = {...qDims, [id]: {width: info.width, height: info.height}};
-      qInfo = {...info, group_id: id}; qInfoError = '';
+      qView = info.width > 0 && info.height > 0 ? {path, revision, roiAngle, info, error: ''}
+        : {path, revision, roiAngle, info: null, error: info.reason || '元画像を確認できません'};
     } catch (e) {
       if (token !== qInfoToken) return;
-      qInfo = null; qInfoError = e.message || '元画像を確認できません';
+      qView = {path, revision, info: null, error: e.message || '元画像を確認できません'};
     }
   }
-  async function qStart(panelId, captureId) {
+  function qSelectPanel(panelId) {
+    if (panelId === qPanelId) return;
+    qPanelId = panelId; qChoice = null; qLaneId = null;
+  }
+  function qSelectCapture(captureId, groupId = '') {
+    if (historyBusy) return;
+    qChoice = groupId ? {panelId: qPanelId, captureId, groupId}
+      : {panelId: qPanelId, captureId, layoutGroupId: qGroup?.group_id ?? qLayoutGroupId};
+    if (groupId) qLaneId = null;
+  }
+  async function qStart(panelId, captureId, carry = true) {
     const before = new Set(qGroups.map(g => g.group_id));
-    const result = await mutate('start_quantification', {panel_id: panelId, ...(captureId ? {capture_id: captureId} : {})}, '定量を開始しました');
+    const layoutGroupId = carry ? qLayoutGroupId : null;
+    const result = await mutate('start_quantification', {panel_id: panelId, capture_id: captureId,
+      ...(layoutGroupId ? {layout_group_id: layoutGroupId} : {})}, '定量を開始しました');
     const created = result && result !== true && (result.quantification_groups || []).find(g => !before.has(g.group_id));
-    if (created) { qPanelId = created.panel_id; qGroupId = created.group_id; qLaneId = null; }
+    if (created) qChoice = {panelId, captureId, groupId: created.group_id};
   }
   const qSettings = (patch, message) => mutate('update_quantification', {group_id: qGroup.group_id, ...patch}, message);
   const qCompute = () => mutate('compute_quantification', {group_id: qGroup.group_id}, '計算しました');
@@ -213,6 +237,7 @@
   function qEdit(change, when) {
     if (!qGroup || !qImage) return;
     qDraft = change(qDraft ?? qGroup.lanes);
+    qSaveError = false;
     clearTimeout(qTimer);
     if (when === 'now') qCommit(); else if (when === 'soon') qTimer = setTimeout(qCommit, 400);
   }
@@ -227,7 +252,8 @@
         const lanes = qDraft;
         if (sameLanes(lanes, qGroup.lanes)) { qDraft = null; break; }
         const ok = await mutate('update_quantification', {group_id: qGroup.group_id, lanes});
-        if (!ok) { qDraft = null; break; }
+        if (!ok) { qSaveError = true; break; }
+        qSaveError = false;
         if (qDraft === lanes) qDraft = null;
       }
     } finally { qSaving = false; }
@@ -263,9 +289,9 @@
       <div class="workspace" class:quant-workspace={stage === 'quantification'}>
         <section aria-label="図">
           <div class="stage-tabs" role="tablist" aria-label="手順">
-            <button role="tab" disabled={busy || dragging || qDraft !== null} aria-selected={stage === 'membrane'} on:click={() => stage = 'membrane'}>1. メンブレン選択</button>
-            <button role="tab" disabled={busy || dragging || qDraft !== null} aria-selected={stage === 'band'} on:click={() => stage = 'band'}>2. バンド選択</button>
-            <button role="tab" disabled={busy || dragging || qDraft !== null} aria-selected={stage === 'quantification'} on:click={() => stage = 'quantification'}>3. 定量(Optional)</button>
+            <button role="tab" disabled={historyBusy} aria-selected={stage === 'membrane'} on:click={() => stage = 'membrane'}>1. メンブレン選択</button>
+            <button role="tab" disabled={historyBusy} aria-selected={stage === 'band'} on:click={() => stage = 'band'}>2. バンド選択</button>
+            <button role="tab" disabled={historyBusy} aria-selected={stage === 'quantification'} on:click={() => stage = 'quantification'}>3. 定量(Optional)</button>
           </div>
           {#if stage === 'membrane'}
             <div class="membrane-list" data-testid="membrane-list">
@@ -305,7 +331,9 @@
             <FigurePane {project} {panels} selectedPanelId={panel?.panel_id} activeRegionId={activeRegion?.region_id} {preview} {busy} onselect={selectPanel} onrename={rename}
               onadd={addRow} onsetincluded={setIncluded} ondelete={deleteRow} onreorder={reorder} onlanes={setLanes} onsetnames={setNames} onlaneedges={saveLaneBoundaries} onediting={setEditing}/>
           {:else}
-            <QuantificationPane {project} panels={qPanels} {busy} pending={qDraft !== null || dragging} bind:panelId={qPanelId} bind:groupId={qGroupId} bind:selectedLaneId={qLaneId}
+            <QuantificationPane {project} panels={qPanels} panel={qPanel} groups={qPanelGroups} captures={qCaptures} captureId={qCaptureId} rawSources={qRawSources}
+              {busy} pending={qDraft !== null || dragging} bind:formChanged={qFormChanged} bind:selectedLaneId={qLaneId} onpanel={qSelectPanel} oncapture={qSelectCapture}
+              saveError={qSaveError} onretry={qCommit} ondiscard={() => { qDraft = null; qSaveError = false; }}
               group={qGroup} lanes={qLanes} info={qInfo} infoError={qInfoError} csvUrl={qGroup ? quantificationCsvUrl(qGroup.group_id) : ''} onexcel={downloadQuantificationExcel}
               onstart={qStart} onsettings={qSettings} onlane={(laneId, change, immediate) => qEdit(lanes => updateLane(lanes, laneId, change), immediate ? 'now' : 'soon')}
               oncompute={qCompute} onplace={() => mutate('place_quantification', {group_id: qGroup.group_id}, 'バンド選択から枠を配置しました')}/>
@@ -313,10 +341,10 @@
         </section>
         <section aria-label="元画像">
         {#if stage === 'quantification'}
-          <QuantificationCanvas group={qGroup} image={qImage} imageUrl={qGroup ? quantificationSourceUrl(qGroup) : ''} lanes={qLanes} selectedLaneId={qLaneId} loadError={qInfoError}
-            busy={busy || qDraft !== null} onresize={patch => qSettings(patch, '全レーンの枠サイズを変更しました')} onselect={id => qLaneId = id} onedit={(laneId, kind, x, y) => qMoveTo(laneId, kind, x, y, null)} onnudge={qNudge} oncommit={qCommit} ondrag={qDrag}/>
+          <QuantificationCanvas layout={qLayout} panelId={qPanelId} image={qImage} imageUrl={qImageUrl} lanes={qLanes} selectedLaneId={qLaneId} loadError={qInfoError}
+            editable={!!qGroup} busy={busy || qDraft !== null} onresize={patch => qSettings(patch, '全レーンの枠サイズを変更しました')} onselect={id => qLaneId = id} onedit={(laneId, kind, x, y) => qMoveTo(laneId, kind, x, y, null)} onnudge={qNudge} oncommit={qCommit} ondrag={qDrag}/>
         {:else}<SourceCanvas {drawRequest} {project} panel={canvasPanel} {preview} bind:mode {busy} {stage} initialDraw={manualEmpty && !panels.length ? 'membrane' : null}
-          onselect={selectPanel} onselectregion={selectRegion} onsave={saveGeometry} onmarker={setMarker} onrotate={rotateSelection}
+          onselect={selectPanel} onselectregion={selectRegion} onsave={saveGeometry} onsaveangle={saveAngle} onmarker={setMarker} onrotate={rotateSelection}
           onaddmembrane={addManualMembrane} onaddselection={addPanelSelection} ondrag={value => dragging = value}/>
         {/if}</section>
       </div>

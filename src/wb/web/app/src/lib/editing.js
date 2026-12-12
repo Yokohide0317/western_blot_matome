@@ -49,10 +49,8 @@ export function dragRight(target, live, center, frame) {
   const wanted = Math.max(target, x0 + (live.minW ?? MIN_BAND_WIDTH));
   return clampTowards(x1, wanted, x => validCrop({x0, x1: x, y0: live.top, y1: live.bottom}, live.angle, center, frame));
 }
-export function dragAngle(target, live, center, frame) {
-  const x0 = currentX0(live), x1 = currentX1(live);
-  return clampTowards(live.angle, target, a => validCrop({x0, x1, y0: live.top, y1: live.bottom}, a, center, frame));
-}
+export const wrapAngle = degrees => degrees >= -180 && degrees <= 180
+  ? degrees : ((degrees + 180) % 360 + 360) % 360 - 180;
 
 // Build a clamped rectangle from two drag endpoints in rectified (or unrotated reference) coordinates.
 export function draftBox(start, end, frame, angle = 0, center = [0, 0]) {

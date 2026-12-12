@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -281,6 +282,8 @@ class DisplayGeometry(_Closed):
     # frame as crop_rect. The marker always uses crop_rect's vertical range.
     marker_x: MarkerXRange | None = None
     geometry_revision: int = Field(default=1, ge=1)
+    # Only rotation of an existing selection can opt into display padding.
+    rotation_padding: bool = False
 
 
 class Panel(_Open):
@@ -426,8 +429,17 @@ class QuantificationGroup(_Open):
     signal_polarity: Literal['high', 'low'] = 'high'
     source_confirmed: bool = False
     saturation_value: int | None = Field(default=None, ge=0, le=65535, strict=True)
+    # Missing means legacy RAW coordinates. Keep their serialized results/fingerprints unchanged.
+    roi_rotation_deg: float | None = Field(default=None, ge=-180, le=180)
     lanes: list[QuantificationLane]
     results: dict[str, Any] | None = None
+
+    @model_serializer(mode='wrap')
+    def serialize_coordinates(self, handler):
+        data = handler(self)
+        if self.roi_rotation_deg is None:
+            data.pop('roi_rotation_deg', None)
+        return data
 
     @model_validator(mode='after')
     def unique_lanes(self):

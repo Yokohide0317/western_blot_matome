@@ -1,5 +1,6 @@
 """Selection-based raw-pixel placement and CLI integration, using synthetic data."""
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -53,24 +54,74 @@ def test_selection_uses_lane_boundaries_gaps_centers_and_crop(quant_project, lay
         assert row['raw_sum'] == float(pixels[lane['y']:lane['y']+group['height_px'], lane['x']:lane['x']+group['width_px']].sum())
 
 
-def test_rotation_is_undone_and_replacement_clears_results(quant_project):
+def original_pixel_centers(pixels, degrees, x, y, w, h):
+    """Independent scalar oracle: rotate each original pixel center into the visible box."""
+    height, width = pixels.shape
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    x0, y0 = min(0, c*width) + min(0, -s*height), min(0, s*width) + min(0, c*height)
+    return [int(value) for (row, col), value in np.ndenumerate(pixels)
+            if x <= c*(col+.5) - s*(row+.5) - x0 < x+w and y <= s*(col+.5) + c*(row+.5) - y0 < y+h]
+
+
+def assert_measurements(pixels, group):
+    w, h = group['width_px'], group['height_px']
+    angle = group.get('roi_rotation_deg', 0)
+    for lane, row in zip(group['lanes'], group['results']['rows'], strict=True):
+        band = original_pixel_centers(pixels, angle, lane['x'], lane['y'], w, h)
+        bg = original_pixel_centers(pixels, angle, lane['background_x'], lane['background_y'], w, h)
+        assert row['lane_id'] == lane['lane_id']
+        assert row['area_px'] == len(band)
+        assert row['raw_sum'] == sum(band)
+        assert row['background_mean'] == sum(bg) / len(bg)
+        assert row['saturated_pixels'] == band.count(65535) + bg.count(65535)
+        if row['status'] == 'ok':
+            assert row['net_signal'] == pytest.approx(sum(band) - len(band) * sum(bg) / len(bg))
+
+
+def test_fine_rotation_uses_raw_centers_and_replacement_clears_results(quant_project):
     root, client, project, pixels, _ = quant_project
     project = select(root, rotation=18)
     project, group = start(client, project)
-    expected = Affine.rotation_about([48, 32], -18, 'rect', 'raw').apply([[19, 29], [45, 29], [71, 29]])
-    np.testing.assert_allclose(centers_of(group), expected, atol=.5)
+    assert group['roi_rotation_deg'] == 18
+    np.testing.assert_allclose(centers_of(group), [[27, 42], [53, 42], [79, 42]], atol=.5)
     project = compute(client, project, group['group_id'])
+    assert_measurements(pixels, group_of(project))
     lanes = group_of(project)['lanes']
     lanes[0]['excluded'] = True
     project = post(client, 'update_quantification', project, group_id=group['group_id'], lanes=lanes, signal_polarity='low')
     project = select(root, rotation=-12)
     project = post(client, 'place_quantification', project, group_id=group['group_id'])
     placed = group_of(project)
-    expected = Affine.rotation_about([48, 32], 12, 'rect', 'raw').apply([[19, 29], [45, 29], [71, 29]])
-    np.testing.assert_allclose(centers_of(placed), expected, atol=.5)
+    assert placed['roi_rotation_deg'] == -12
+    np.testing.assert_allclose(centers_of(placed), [[24.6, 38.3], [50.6, 38.3], [76.6, 38.3]], atol=.5)
     assert placed['results'] is None and placed['lanes'][0]['excluded']
     assert placed['signal_polarity'] == 'low'
     Q.validate(pixels, api._load(root).quantification_groups[0])
+
+
+@pytest.mark.parametrize('angle', [-90, 90, 180])
+def test_quarter_turn_has_exact_pixel_areas(quant_project, angle):
+    root, client, _, pixels, source = quant_project
+    before = source.read_bytes()
+    project, group = start(client, select(root, rotation=angle, crop={'x0': 29, 'y0': 25, 'x1': 65, 'y1': 39}))
+    assert (group['roi_rotation_deg'] - angle) % 360 == 0
+    project = compute(client, project, group['group_id'])
+    saved = group_of(project)
+    assert_measurements(pixels, saved)
+    assert all(r['area_px'] == saved['width_px'] * saved['height_px'] for r in saved['results']['rows'])
+    assert source.read_bytes() == before
+
+
+def test_fine_rotation_rejects_roi_on_empty_canvas_corner(quant_project):
+    root, client, _, _, _ = quant_project
+    project, group = start(client, select(root, rotation=18))
+    lanes = group['lanes']
+    lanes[0] = dict(lanes[0], x=0, y=0)
+    response = client.post('/api/update_quantification', json=dict(
+        group_id=group['group_id'], lanes=lanes, expected_revision=project['project_revision']))
+    assert response.status_code == 422
+    assert '元画像内' in response.json()['detail']
+    assert group_of(client.get('/api/project').json())['lanes'][0]['x'] > 0
 
 
 def pair_display(root, *, width=48, height=32, explicit=False, different_exposure=False):

@@ -5,6 +5,7 @@ import numpy as np
 import tifffile
 from pathlib import Path
 from wb.model import QuantificationGroup
+from wb.quantification_geometry import RoiFrame
 
 RAW16_REQUIRED = 'raw16元画像がないため定量できません。raw16 TIFFを取り込んでください。'
 
@@ -16,12 +17,32 @@ def find(items, key, value):
     return item
 
 
+def capture_frame(project, capture):
+    source_id = capture.analysis_source_asset_id
+    if not source_id:
+        raise ValueError(RAW16_REQUIRED)
+    frames = [f for f in project.frames if f.source_asset_id == source_id]
+    if len(frames) != 1:
+        raise ValueError('定量用画像のページを一意に指定できません')
+    return frames[0]
+
+
 def load(project, root, group):
-    source = next((s for s in project.sources if s.source_asset_id == group.source_asset_id), None)
+    return _load_raw16(project, root, group.source_asset_id, group.frame_id, group.capture_id)
+
+
+def load_capture(project, root, capture_id):
+    capture = find(project.captures, 'capture_id', capture_id)
+    frame = capture_frame(project, capture)
+    return _load_raw16(project, root, frame.source_asset_id, frame.frame_id, capture_id)
+
+
+def _load_raw16(project, root, source_id, frame_id, capture_id):
+    source = next((s for s in project.sources if s.source_asset_id == source_id), None)
     if source is None or source.representation_kind != 'analysis_export_candidate' or not source.relative_path:
         raise ValueError(RAW16_REQUIRED)
-    frame = find(project.frames, 'frame_id', group.frame_id)
-    capture = find(project.captures, 'capture_id', group.capture_id)
+    frame = find(project.frames, 'frame_id', frame_id)
+    capture = find(project.captures, 'capture_id', capture_id)
     if not capture.analysis_source_asset_id:
         raise ValueError(RAW16_REQUIRED)
     if capture.analysis_source_asset_id != source.source_asset_id:
@@ -81,47 +102,65 @@ def fingerprint(project, g):
 
 
 def validate(a, g):
+    frame = RoiFrame(a.shape, g.roi_rotation_deg or 0)
     boxes = []
     for l in g.lanes:
         for x, y in ((l.x, l.y), (l.background_x, l.background_y)):
-            if x < 0 or y < 0 or x + g.width_px > a.shape[1] or y + g.height_px > a.shape[0]:
+            if x < 0 or y < 0 or x + g.width_px > frame.width or y + g.height_px > frame.height:
                 raise ValueError('ROI outside raw image')
+            if frame.degrees % 90:
+                low, high = frame.y_limits(x, g.width_px, g.height_px)
+                if not low <= y <= high:
+                    raise ValueError('定量枠を回転後の元画像内に置いてください')
         boxes.append(l)
     for bg in boxes:
         for band in boxes:
             if bg.background_x < band.x + g.width_px and band.x < bg.background_x + g.width_px and bg.background_y < band.y + g.height_px and band.y < bg.background_y + g.height_px:
                 raise ValueError('Background overlaps band ROI')
+    return frame
 
 
 def compute(project, root, g):
     a = load(project, root, g)
-    validate(a, g)
+    frame = validate(a, g)
     names = identity(project, g)
     threshold = g.saturation_value if g.saturation_value is not None else (np.iinfo(a.dtype).max if g.signal_polarity == 'high' else 0)
     if threshold < 0 or threshold > np.iinfo(a.dtype).max:
         raise ValueError('飽和値は0〜65535で指定してください')
     rows = []
     for l, name in zip(g.lanes, names):
-        band = a[l.y:l.y+g.height_px, l.x:l.x+g.width_px].astype(np.float64)
-        bg = a[l.background_y:l.background_y+g.height_px, l.background_x:l.background_x+g.width_px].astype(np.float64)
+        band = frame.pixels(a, l.x, l.y, g.width_px, g.height_px)
+        bg = frame.pixels(a, l.background_x, l.background_y, g.width_px, g.height_px)
+        if not band.size or not bg.size:
+            raise ValueError('元画像の画素が入るよう定量枠を広げてください')
         raw, mean = float(band.sum()), float(bg.mean())
         saturated = int(((band >= threshold).sum() + (bg >= threshold).sum()) if g.signal_polarity == 'high' else ((band <= threshold).sum() + (bg <= threshold).sum()))
         status = 'excluded' if l.excluded else 'saturated' if saturated else 'ok'
         net = (raw - band.size * mean) * (1 if g.signal_polarity == 'high' else -1)
         rows.append(dict(lane_id=l.lane_id, sample_name=name, area_px=band.size, raw_sum=raw, background_mean=mean, net_signal=net if status == 'ok' else None, saturated_pixels=saturated, status=status, saturation_limit_verified=g.saturation_value is not None))
-    g.results = dict(fingerprint=fingerprint(project, g), rows=rows, algorithm_version='1.0')
+    g.results = dict(fingerprint=fingerprint(project, g), rows=rows, algorithm_version='1.1' if frame.degrees else '1.0')
 
 
 def current(project, root, g):
-    width = height = 0
+    from wb.quantification_placement import view_angle
+    info = dict(width=0, height=0)
     try:
         a = load(project, root, g)
-        height, width = a.shape
+        panel = find(project.panels, 'panel_id', g.panel_id)
+        angle = view_angle(project, panel, g.capture_id, g.frame_id)
+        info = RoiFrame(a.shape, g.roi_rotation_deg or 0).view_info(angle)
         validate(a, g)
         ok = bool(g.results and g.results['fingerprint'] == fingerprint(project, g))
-        return dict(width=a.shape[1], height=a.shape[0], results_current=ok, **({} if ok else {'reason':'未計算または再計算が必要です'}))
+        return dict(info, results_current=ok, **({} if ok else {'reason':'未計算または再計算が必要です'}))
     except (ValueError, OSError) as e:
-        return dict(width=width, height=height, results_current=False, reason=str(e))
+        return dict(info, results_current=False, reason=str(e))
+
+
+def _group_conditions(group):
+    conditions = group.model_dump(exclude={'results', 'lanes'})
+    if group.roi_rotation_deg:
+        conditions['roi_coordinates'] = 'Rotated RAW bounds, top-left origin; count original pixel centers inside each ROI'
+    return conditions
 
 
 def csv_bytes(project, root, group):
@@ -136,7 +175,7 @@ def csv_bytes(project, root, group):
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(['condition', 'value'])
-    for key, value in group.model_dump(exclude={'results', 'lanes'}).items():
+    for key, value in _group_conditions(group).items():
         writer.writerow([key, safe(value)])
     source = find(project.sources, 'source_asset_id', group.source_asset_id)
     writer.writerow(['source_sha256', source.sha256])
@@ -164,7 +203,7 @@ def _result_sheet(book, group, title):
 def _conditions(project, group):
     source = find(project.sources, 'source_asset_id', group.source_asset_id)
     capture = find(project.captures, 'capture_id', group.capture_id)
-    conditions = group.model_dump(exclude={'results', 'lanes'})
+    conditions = _group_conditions(group)
     conditions.update(source_sha256=source.sha256, exposure_s=capture.exposure_s,
                       algorithm_version=group.results.get('algorithm_version', '1.0'),
                       fingerprint=group.results['fingerprint'],

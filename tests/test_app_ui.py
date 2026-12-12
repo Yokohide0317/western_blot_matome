@@ -286,7 +286,12 @@ def test_dragging_crop_handles_and_rotation_saves_float_geometry(app_project):
         wait_for_revision(page, path, revision + 1)
         final = api._load(path).panels[0].display_geometry.crop_rect
         assert 0 < final.y1 - crop.y1 < 2 and final.y0 == crop.y0
-        angle_before = rotation_degrees(api._load(path), api._load(path).panels[0])
+        before_turn = api._load(path)
+        angle_before = rotation_degrees(before_turn, before_turn.panels[0])
+        old_id = before_turn.panels[0].display_geometry.reference_to_rectified_transform_id
+        old_transform = next(t for t in before_turn.transforms if t.transform_id == old_id)
+        pivot = Affine.from_json(old_transform.model_dump()).inverse().apply(
+            [(final.x0 + final.x1)/2, (final.y0 + final.y1)/2])
         rotate = page.locator('circle[data-handle="rotate"]')
         start = centre(rotate)
         revision = api._load(path).project_revision
@@ -297,7 +302,7 @@ def test_dragging_crop_handles_and_rotation_saves_float_geometry(app_project):
         angle_after = rotation_degrees(current, current.panels[0])
         assert abs(angle_after - angle_before) > .3
         transform = next(t for t in current.transforms if t.transform_id == current.panels[0].display_geometry.reference_to_rectified_transform_id)
-        assert transform.evidence['center'] == pytest.approx([1030 / 40, 650 / 30])
+        assert transform.evidence['center'] == pytest.approx(pivot)
         assert corners_inside_frame(current, current.panels[0])
         reloaded = float(page.locator('.pill b').inner_text().rstrip('°'))
         assert reloaded == pytest.approx(angle_after, abs=.06)
@@ -333,11 +338,6 @@ def test_handle_drags_are_clamped_inside_the_frame(app_project):
         current = api._load(path)
         crop = current.panels[0].display_geometry.crop_rect
         assert crop.y1 - crop.y0 >= min(6, project.panels[0].display_geometry.crop_rect.y1 - project.panels[0].display_geometry.crop_rect.y0) - 1e-9
-        start = centre(page.locator('circle[data-handle="rotate"]'))
-        far = client_point(page, 49, 39)
-        drag(page, start, [start[0], far[1]], steps=12)
-        current = api._load(path)
-        assert corners_inside_frame(current, current.panels[0])
 
 
 def test_zoom_pan_and_fit_never_change_stored_geometry(app_project):

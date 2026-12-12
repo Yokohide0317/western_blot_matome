@@ -1,10 +1,11 @@
 <script>
   import { zoomedView } from '../lib/editing.js';
   import { apply, svgMatrix } from '../lib/coordinates.js';
-  import { arrowDelta, overlapIssues, resizeFromDrag } from '../lib/quantification.js';
+  import { alignSelectedRois, arrowDelta, moveSelectedRois, overlapIssues, resizeFromDrag } from '../lib/quantification.js';
   import Icon from './Icon.svelte';
   export let layout = null;
   export let panelId = '';
+  export let selectionKey = '';
   export let editable = false;
   export let image = null;       // {width, height} from the server, never from the browser
   export let imageUrl = '';
@@ -12,13 +13,16 @@
   export let selectedLaneId = null;
   export let loadError = '';
   export let onselect;
-  export let onedit;             // (laneId, kind, x, y) while dragging
-  export let onnudge;            // (laneId, kind, dx, dy) from the keyboard
+  export let onedit;             // (changeLanes, when)
   export let oncommit;
   export let ondrag;
   export let onresize;
   export let busy = false;
   let resize = null, resizePreview = null;
+  let selection = [];
+  $: resetSelection(selectionKey);
+  $: activeSelection = selection.filter(box => lanes.some(lane => lane.lane_id === box.laneId));
+  function resetSelection(_key) { selection = []; }
   const handles = [[-1,-1], [0,-1], [1,-1], [-1,0], [1,0], [-1,1], [0,1], [1,1]];
 
   const MAX_ZOOM = 40;
@@ -81,20 +85,30 @@
   }
 
   // Convert pointer coordinates back to the fixed measurement frame before editing.
+  const includesBox = (boxes, laneId, kind) => boxes.some(box => box.laneId === laneId && box.kind === kind);
+  function toggleBox(laneId, kind) {
+    selection = includesBox(activeSelection, laneId, kind)
+      ? activeSelection.filter(box => box.laneId !== laneId || box.kind !== kind)
+      : [...activeSelection, {laneId, kind}];
+    onselect(laneId);
+  }
   function startBox(event, lane, kind) {
     if (!editable || event.button !== 0 || resize || busy) return;
     event.preventDefault(); event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.focus({preventScroll: true});
+    if (event.shiftKey || event.ctrlKey || event.metaKey) { toggleBox(lane.lane_id, kind); return; }
+    selection = includesBox(activeSelection, lane.lane_id, kind) ? activeSelection : [{laneId: lane.lane_id, kind}];
+    event.currentTarget.setPointerCapture(event.pointerId);
     onselect(lane.lane_id);
-    drag = {laneId: lane.lane_id, kind, from: svgPoint(event, roiLayer), x: kind === 'band' ? lane.x : lane.background_x, y: kind === 'band' ? lane.y : lane.background_y, moved: false};
+    drag = {boxes: selection, lanes, from: svgPoint(event, roiLayer), moved: false};
     ondrag(true);
   }
   function moveBox(event) {
     if (!drag) return;
     const [px, py] = svgPoint(event, roiLayer);
     drag.moved = true;
-    onedit(drag.laneId, drag.kind, drag.x + (px - drag.from[0]), drag.y + (py - drag.from[1]));
+    const {boxes, lanes: initial, from} = drag;
+    onedit(() => moveSelectedRois(initial, boxes, px - from[0], py - from[1], baseSize, image));
   }
   function endBox() {
     if (!drag) return;
@@ -105,10 +119,21 @@
   }
   function keyBox(event, lane, kind) {
     if (!editable || resize || busy) return;
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) toggleBox(lane.lane_id, kind);
+      return;
+    }
     const delta = roiArrow(event);
     if (!delta) return;
     event.preventDefault();
-    onnudge(lane.lane_id, kind, delta[0], delta[1]);
+    const boxes = includesBox(activeSelection, lane.lane_id, kind) ? activeSelection : [{laneId: lane.lane_id, kind}];
+    selection = boxes;
+    onedit(current => moveSelectedRois(current, boxes, ...delta, baseSize, image), 'soon');
+  }
+
+  function alignBoxes(axis) {
+    onedit(current => alignSelectedRois(current, activeSelection, axis, baseSize, image), 'now');
   }
 
   function startResize(event, horizontal, vertical) {
@@ -180,6 +205,16 @@
     <span class="grow"></span>
     {#if image}<span class="pill" aria-label="表示倍率">{zoom.toFixed(1)}×</span>{/if}
   </div>
+  {#if editable}
+    <div class="bar" role="group" aria-label="枠の一括編集">
+      <span>Shift＋クリックまたは Space で枠を追加・解除</span>
+      <span aria-live="polite">{activeSelection.length}枠を選択</span>
+      <button disabled={busy || !image || activeSelection.length < 2} on:click={() => alignBoxes(1)}>上端をそろえる</button>
+      <button disabled={busy || !image || activeSelection.length < 2} on:click={() => alignBoxes(0)}>左端をそろえる</button>
+      <button disabled={busy || !activeSelection.length} on:click={() => selection = []}>枠の選択を解除</button>
+      <span>サイズは全レーンで共通</span>
+    </div>
+  {/if}
   <div class="stage">
     {#if imageUrl && image && !loadError}
       <svg bind:this={svg} class="canvas" class:zoomed={!!vb} class:panning={!!pan} viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} preserveAspectRatio="xMidYMid meet"
@@ -193,9 +228,10 @@
           {#each ['background', 'band'] as kind}
             {@const x = kind === 'band' ? lane.x : lane.background_x}
             {@const y = kind === 'band' ? lane.y : lane.background_y}
-            <g class={`roi ${kind}`} class:selected={lane.lane_id === selectedLaneId} class:excluded={lane.excluded} class:warn={!!issues[lane.lane_id]}
+            {@const chosen = includesBox(activeSelection, lane.lane_id, kind)}
+            <g class={`roi ${kind}`} class:selected={chosen} class:excluded={lane.excluded} class:warn={!!issues[lane.lane_id]}
               data-lane={lane.lane_id} data-kind={kind} data-x={x} data-y={y}
-              role="button" tabindex={editable ? 0 : -1} aria-disabled={!editable} aria-roledescription={editable ? '移動できる枠' : '引き継ぐ枠'} aria-label={`${boxName(lane, kind)}${lane.excluded ? '（除外）' : ''}、${boxValue(lane, kind)}${editable ? '。矢印キーで移動、Shiftで10px' : ''}`}
+              role="button" tabindex={editable ? 0 : -1} aria-disabled={!editable} aria-pressed={editable ? chosen : undefined} aria-roledescription={editable ? '移動できる枠' : '引き継ぐ枠'} aria-label={`${boxName(lane, kind)}${lane.excluded ? '（除外）' : ''}、${boxValue(lane, kind)}${editable ? '。矢印キーで移動、Shiftで10px' : ''}`}
               on:pointerdown={event => startBox(event, lane, kind)} on:pointermove={moveBox} on:pointerup={endBox} on:pointercancel={endBox} on:lostpointercapture={endBox}
               on:keydown={event => keyBox(event, lane, kind)} on:focus={() => onselect(lane.lane_id)}>
               <rect {x} {y} width={size.width} height={size.height} vector-effect="non-scaling-stroke"/>

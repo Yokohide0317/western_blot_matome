@@ -120,13 +120,19 @@ def validate(a, g):
     return frame
 
 
+def saturation_mask(raw: np.ndarray, polarity: str = 'high', threshold: int | None = None) -> np.ndarray:
+    max_value = np.iinfo(raw.dtype).max
+    if threshold is None:
+        threshold = max_value if polarity == 'high' else 0
+    if not 0 <= threshold <= max_value:
+        raise ValueError('飽和値は0〜65535で指定してください')
+    return raw >= threshold if polarity == 'high' else raw <= threshold
+
+
 def compute(project, root, g):
     a = load(project, root, g)
     frame = validate(a, g)
     names = identity(project, g)
-    threshold = g.saturation_value if g.saturation_value is not None else (np.iinfo(a.dtype).max if g.signal_polarity == 'high' else 0)
-    if threshold < 0 or threshold > np.iinfo(a.dtype).max:
-        raise ValueError('飽和値は0〜65535で指定してください')
     rows = []
     for l, name in zip(g.lanes, names):
         band = frame.pixels(a, l.x, l.y, g.width_px, g.height_px)
@@ -134,7 +140,7 @@ def compute(project, root, g):
         if not band.size or not bg.size:
             raise ValueError('元画像の画素が入るよう定量枠を広げてください')
         raw, mean = float(band.sum()), float(bg.mean())
-        saturated = int(((band >= threshold).sum() + (bg >= threshold).sum()) if g.signal_polarity == 'high' else ((band <= threshold).sum() + (bg <= threshold).sum()))
+        saturated = int(sum(saturation_mask(pixels, g.signal_polarity, g.saturation_value).sum() for pixels in (band, bg)))
         status = 'excluded' if l.excluded else 'saturated' if saturated else 'ok'
         net = (raw - band.size * mean) * (1 if g.signal_polarity == 'high' else -1)
         rows.append(dict(lane_id=l.lane_id, sample_name=name, area_px=band.size, raw_sum=raw, background_mean=mean, net_signal=net if status == 'ok' else None, saturated_pixels=saturated, status=status, saturation_limit_verified=g.saturation_value is not None))

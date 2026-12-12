@@ -165,24 +165,30 @@ def create_app(project_dir):
         except Exception as exc:
             raise_http(exc)
 
-    def quantification_png(raw):
+    def quantification_png(raw, mask=None):
         import io
         import numpy as np
         from PIL import Image
 
-        # Stretch each preview for display only; calculation always uses raw pixels.
-        a = raw.astype(np.float64)
-        lo, hi = float(a.min()), float(a.max())
-        a = ((a-lo)*255/(hi-lo)).astype('uint8') if hi > lo else np.zeros(a.shape, dtype='uint8')
+        if mask is None:
+            # Stretch each preview for display only; calculation always uses raw pixels.
+            a = raw.astype(np.float64)
+            lo, hi = float(a.min()), float(a.max())
+            a = ((a-lo)*255/(hi-lo)).astype('uint8') if hi > lo else np.zeros(a.shape, dtype='uint8')
+        else:
+            a = np.zeros((*raw.shape, 4), dtype='uint8')
+            a[mask] = (255, 0, 0, 255)
         out = io.BytesIO()
         Image.fromarray(a).save(out, format='PNG')
         return Response(out.getvalue(), media_type='image/png')
 
     @app.get('/api/quantification_source/{group_id}.png')
-    def quantification_source(group_id: str):
+    def quantification_source(group_id: str, saturation: bool = False):
         try:
             Q, p, g = quantification_context(group_id)
-            return quantification_png(Q.load(p, location.parent, g))
+            raw = Q.load(p, location.parent, g)
+            mask = Q.saturation_mask(raw, g.signal_polarity, g.saturation_value) if saturation else None
+            return quantification_png(raw, mask)
         except Exception as exc:
             raise_http(exc)
 
@@ -212,10 +218,11 @@ def create_app(project_dir):
             raise_http(exc)
 
     @app.get('/api/quantification_capture/{capture_id}.png')
-    def quantification_capture(capture_id: str):
+    def quantification_capture(capture_id: str, saturation: bool = False):
         from wb import quantification as Q
         try:
-            return quantification_png(Q.load_capture(api._load(location), location.parent, capture_id))
+            raw = Q.load_capture(api._load(location), location.parent, capture_id)
+            return quantification_png(raw, Q.saturation_mask(raw) if saturation else None)
         except Exception as exc:
             raise_http(exc)
 

@@ -2,6 +2,7 @@
   import LoadingControl from './LoadingControl.svelte';
   import RelativeQuantification from './RelativeQuantification.svelte';
   import ExposurePlot from './ExposurePlot.svelte';
+  import ExposureWorkbook from './ExposureWorkbook.svelte';
   import { groupTitle, laneName, overlapIssues, statusLabel, statusMark, formatNumber, polarityNames } from '../lib/quantification.js';
   export let project;
   export let panels = [];
@@ -232,6 +233,7 @@
         <RelativeQuantification {group} {current} revision={project.project_revision}/>
         {#if new Set(groups.map(g => g.capture_id)).size > 1}
           <ExposurePlot {project} {group} {groups} locked={selectionLocked}/>
+          <ExposureWorkbook {project} {group} {groups} locked={selectionLocked}/>
         {/if}
       {/key}
     </section>

@@ -6,6 +6,7 @@ import hashlib
 import itertools
 import json
 import os
+from math import hypot
 from pathlib import Path
 
 from wb import project as P
@@ -173,7 +174,17 @@ def _apply_display_geometry(
     panel = _get(project.panels, "panel_id", panel_id)
     rect = Rect(**(crop_rect.model_dump() if hasattr(crop_rect, "model_dump") else crop_rect))
     transform = Affine.rotation_about(rotation_center, rotation_deg, reference_frame_id, "RECT_" + panel_id)
-    return _store_display_geometry(project, panel, transform, rotation_center, rect, target_width_px, lane_layout)
+    padding = bool(panel.display_geometry and panel.display_geometry.rotation_padding)
+    return _store_display_geometry(project, panel, transform, rotation_center, rect, target_width_px, lane_layout,
+                                   rotation_padding=padding)
+
+
+def _require_selection_crop(transform, rect, frame, rotation_padding):
+    # Padding allows the crop to cross an edge, not to grow without a bound.
+    if rotation_padding and max(rect.x1 - rect.x0, rect.y1 - rect.y0) > hypot(frame.width, frame.height) + 1e-6:
+        raise ValueError('セレクションの幅と高さは画像の対角線以内にしてください')
+    require_band_crop(transform.inverse().apply(rect.corners()), frame.width, frame.height,
+                      rotation_padding=rotation_padding)
 
 
 def _store_display_geometry(project, panel, transform, center, rect, target_width_px, lane_layout,
@@ -183,8 +194,7 @@ def _store_display_geometry(project, panel, transform, center, rect, target_widt
     region = _get(project.membrane_regions, "region_id", panel.region_id)
     if region.reference_frame_id and region.reference_frame_id != reference_frame_id:
         raise ValueError("表示範囲とメンブレンの基準画像が異なります")
-    require_band_crop(transform.inverse().apply(rect.corners()), frame.width, frame.height,
-                      rotation_padding=rotation_padding)
+    _require_selection_crop(transform, rect, frame, rotation_padding)
     tid = "TR_D_" + panel_id
     prior = next((t for t in project.transforms if t.transform_id == tid), None)
     if prior:
@@ -990,7 +1000,7 @@ def rotate_panel(project_dir, panel_id, degrees, expected_revision):
         layout['spans'] = [(1 - end, 1 - start) for start, end in reversed(layout['spans'])]
     transform = Affine.rotation_about(center, angle + degrees, dg.reference_frame_id, 'RECT_' + panel_id)
     project = _store_display_geometry(project, panel, transform, center, Rect(**crop), dg.target_width_px, layout,
-                                      rotation_padding=dg.rotation_padding)
+                                      rotation_padding=True)
     _get(project.panels, 'panel_id', panel_id).display_geometry.marker_x = None
     return _save(project_dir, project, expected_revision, 'rotate_panel')
 
@@ -1915,7 +1925,7 @@ def add_panel_selection(project_dir, panel_id, crop_rect, expected_revision, rot
     tid = "TR_D_" + new_id
     rectified_id = "RECT_" + new_id
     d = Affine.rotation_about(center, angle, src_dg.reference_frame_id, rectified_id)
-    require_within_frame(d.inverse().apply(rect.corners()), ref_frame.width, ref_frame.height)
+    _require_selection_crop(d, rect, ref_frame, src_dg.rotation_padding)
     project.transforms.append(
         Transform.model_validate(d.to_json(tid, "reference_to_rectified", "confirmed", 1, {"center": list(center)}))
     )
@@ -1943,6 +1953,7 @@ def add_panel_selection(project_dir, panel_id, crop_rect, expected_revision, rot
         crop_rect=rect.__dict__,
         target_width_px=src_dg.target_width_px or 600,
         lane_layout=src_dg.lane_layout.model_dump() if src_dg.lane_layout else {},
+        rotation_padding=src_dg.rotation_padding,
     )
 
     ordered = _ordered_panels(project)

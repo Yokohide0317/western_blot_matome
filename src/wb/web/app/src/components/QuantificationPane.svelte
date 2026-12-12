@@ -1,4 +1,5 @@
 <script>
+  import LoadingControl from './LoadingControl.svelte';
   import { groupTitle, laneName, overlapIssues, statusLabel, statusMark, formatNumber, polarityNames } from '../lib/quantification.js';
   export let project;
   export let panels = [];
@@ -220,7 +221,10 @@
           </tbody>
         </table>
       </div>
-      {#if current}<p class="help">補正後は背景を差し引いた値です。正規化はしていません。</p>{/if}
+      {#if current}<p class="help">この表の補正後強度は背景を差し引いた値です。</p>{/if}
+      {#key group.group_id}
+        <LoadingControl {project} {group} {current}/>
+      {/key}
     </section>
 
     <details class="settings">

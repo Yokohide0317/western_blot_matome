@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from wb import api, project, rendering
 from wb.geometry import fit_lane_centers, lane_crop_x
 from wb.readiness import REASON_TEXT
+from wb.quantification_analysis import NormalizationRequest, normalization
 
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -163,6 +164,21 @@ def create_app(project_dir):
             Q, p, g = quantification_context(group_id)
             return Q.current(p, location.parent, g, include_display_range=True)
         except Exception as exc:
+            raise_http(exc)
+
+    @app.post('/api/quantification_normalization/{group_id}')
+    def quantification_normalization(group_id: str, payload: NormalizationRequest):
+        try:
+            _, p, target = quantification_context(group_id)
+            if payload.revision != p.project_revision:
+                raise HTTPException(409, 'プロジェクトが更新されました。読み直してから実行してください。')
+            control = next((g for g in p.quantification_groups if g.group_id == payload.control_group_id), None)
+            if control is target:
+                raise ValueError('対象と別の定量グループを選んでください')
+            return {'rows': normalization(p, location.parent, target, control, payload.pairs)}
+        except HTTPException:
+            raise
+        except (ValueError, OSError) as exc:
             raise_http(exc)
 
     def quantification_png(raw, mask=None, *, lower=None, upper=None):

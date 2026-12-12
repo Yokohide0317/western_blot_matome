@@ -70,8 +70,8 @@
     if (await mutate(direction, {}, direction === 'undo' ? '元に戻しました' : 'やり直しました')) preview = null;
   }
   function historyKey(event) {
-    if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey)
-      || event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)
+      || event.target?.closest?.('input:not([type="range"]), textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     const key = event.key.toLowerCase();
     const direction = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' && event.ctrlKey ? 'redo' : null;
     if (!direction) return;

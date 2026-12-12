@@ -147,7 +147,11 @@ def compute(project, root, g):
     g.results = dict(fingerprint=fingerprint(project, g), rows=rows, algorithm_version='1.1' if frame.degrees else '1.0')
 
 
-def current(project, root, g):
+def raw_display_range(raw: np.ndarray) -> tuple[int, int]:
+    return int(raw.min()), int(raw.max())
+
+
+def current(project, root, g, *, include_display_range=False):
     from wb.quantification_placement import view_angle
     info = dict(width=0, height=0)
     try:
@@ -155,6 +159,8 @@ def current(project, root, g):
         panel = find(project.panels, 'panel_id', g.panel_id)
         angle = view_angle(project, panel, g.capture_id, g.frame_id)
         info = RoiFrame(a.shape, g.roi_rotation_deg or 0).view_info(angle)
+        if include_display_range:
+            info['display_range'] = raw_display_range(a)
         validate(a, g)
         ok = bool(g.results and g.results['fingerprint'] == fingerprint(project, g))
         return dict(info, results_current=ok, **({} if ok else {'reason':'未計算または再計算が必要です'}))

@@ -161,20 +161,30 @@ def create_app(project_dir):
     def quantification_info(group_id: str):
         try:
             Q, p, g = quantification_context(group_id)
-            return Q.current(p, location.parent, g)
+            return Q.current(p, location.parent, g, include_display_range=True)
         except Exception as exc:
             raise_http(exc)
 
-    def quantification_png(raw, mask=None):
+    def quantification_png(raw, mask=None, *, lower=None, upper=None):
         import io
         import numpy as np
         from PIL import Image
+        from wb.quantification import raw_display_range
 
+        if (lower is not None or upper is not None) and not (
+            lower is not None and upper is not None and 0 <= lower < upper <= 65535
+        ):
+            raise ValueError('明暗の範囲は0〜65535で、上限を下限より大きくしてください')
         if mask is None:
             # Stretch each preview for display only; calculation always uses raw pixels.
-            a = raw.astype(np.float64)
-            lo, hi = float(a.min()), float(a.max())
-            a = ((a-lo)*255/(hi-lo)).astype('uint8') if hi > lo else np.zeros(a.shape, dtype='uint8')
+            lo, hi = raw_display_range(raw) if lower is None or upper is None else (lower, upper)
+            if hi > lo:
+                preview = raw.astype(np.float64)
+                if lower is not None:
+                    np.clip(preview, lo, hi, out=preview)
+                a = ((preview-lo)*255/(hi-lo)).astype('uint8')
+            else:
+                a = np.zeros(raw.shape, dtype='uint8')
         else:
             a = np.zeros((*raw.shape, 4), dtype='uint8')
             a[mask] = (255, 0, 0, 255)
@@ -183,12 +193,12 @@ def create_app(project_dir):
         return Response(out.getvalue(), media_type='image/png')
 
     @app.get('/api/quantification_source/{group_id}.png')
-    def quantification_source(group_id: str, saturation: bool = False):
+    def quantification_source(group_id: str, saturation: bool = False, lower: int | None = None, upper: int | None = None):
         try:
             Q, p, g = quantification_context(group_id)
             raw = Q.load(p, location.parent, g)
             mask = Q.saturation_mask(raw, g.signal_polarity, g.saturation_value) if saturation else None
-            return quantification_png(raw, mask)
+            return quantification_png(raw, mask, lower=lower, upper=upper)
         except Exception as exc:
             raise_http(exc)
 
@@ -212,17 +222,17 @@ def create_app(project_dir):
                     except (ValueError, OSError) as exc:
                         layout_error = str(exc)
             roi_angle = (layout['roi_rotation_deg'] or 0.0) if layout else 0.0
-            return dict(capture_id=capture_id, **RoiFrame(raw.shape, roi_angle).view_info(angle),
+            return dict(capture_id=capture_id, display_range=Q.raw_display_range(raw), **RoiFrame(raw.shape, roi_angle).view_info(angle),
                         **(dict(layout=layout, layout_error=layout_error) if layout_group_id is not None else {}))
         except Exception as exc:
             raise_http(exc)
 
     @app.get('/api/quantification_capture/{capture_id}.png')
-    def quantification_capture(capture_id: str, saturation: bool = False):
+    def quantification_capture(capture_id: str, saturation: bool = False, lower: int | None = None, upper: int | None = None):
         from wb import quantification as Q
         try:
             raw = Q.load_capture(api._load(location), location.parent, capture_id)
-            return quantification_png(raw, Q.saturation_mask(raw) if saturation else None)
+            return quantification_png(raw, Q.saturation_mask(raw) if saturation else None, lower=lower, upper=upper)
         except Exception as exc:
             raise_http(exc)
 

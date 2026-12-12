@@ -349,7 +349,7 @@
         </section>
         <section aria-label="元画像">
         {#if stage === 'quantification'}
-          <QuantificationCanvas layout={qLayout} panelId={qPanelId} selectionKey={qInfoPath} image={qImage} imageUrl={qImageUrl} lanes={qLanes} selectedLaneId={qLaneId} loadError={qInfoError}
+          <QuantificationCanvas layout={qLayout} panelId={qPanelId} captureId={qCaptureId} selectionKey={qInfoPath} image={qImage} imageUrl={qImageUrl} lanes={qLanes} selectedLaneId={qLaneId} loadError={qInfoError}
             saturationUrl={qImageUrl ? `${qImageUrl}&saturation=true&revision=${project.project_revision}` : ''}
             editable={!!qGroup} busy={busy || qDraft !== null} onresize={patch => qSettings(patch, '全レーンの枠サイズを変更しました')} onselect={id => qLaneId = id} onedit={qEdit} oncommit={qCommit} ondrag={qDrag}/>
         {:else}<SourceCanvas {drawRequest} {project} panel={canvasPanel} {preview} bind:mode {busy} {stage} initialDraw={manualEmpty && !panels.length ? 'membrane' : null}

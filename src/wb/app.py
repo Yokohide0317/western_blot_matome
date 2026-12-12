@@ -23,6 +23,7 @@ OPERATIONS = {
     "rotate_panel": api.rotate_panel,
     "rotate_selection": api.rotate_selection,
     "start_quantification": api.start_quantification,
+    "delete_quantification": api.delete_quantification,
     "place_quantification": api.place_quantification,
     "update_quantification": api.update_quantification,
     "compute_quantification": api.compute_quantification,

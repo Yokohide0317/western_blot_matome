@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { ApiError, request, isIncluded, quantificationSourceUrl, quantificationCaptureInfoPath, quantificationCaptureUrl, quantificationCsvUrl, quantificationExcelAllUrl, quantificationInfoPath } from './lib/api.js';
+  import { ApiError, request, isIncluded, quantificationSourceUrl, quantificationCaptureInfoPath, quantificationCaptureUrl, quantificationCsvUrl, quantificationExcelUrl, quantificationExcelAllUrl, quantificationInfoPath } from './lib/api.js';
   import { sameLanes, moveRoi, setRoi, updateLane } from './lib/quantification.js';
   import TopBar from './components/TopBar.svelte';
   import FigurePane from './components/FigurePane.svelte';
@@ -223,11 +223,11 @@
       qLaneId = null;
     }
   }
-  async function downloadQuantificationExcel() {
+  async function downloadQuantificationExcel(groupId) {
     if (busy || dragging || qDraft !== null) return;
     busy = true;
     try {
-      const response = await fetch(quantificationExcelAllUrl);
+      const response = await fetch(groupId ? quantificationExcelUrl(groupId) : quantificationExcelAllUrl);
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         throw new ApiError(response.status, typeof data.detail === 'string' ? data.detail : 'Excelを出力できませんでした');

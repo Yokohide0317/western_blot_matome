@@ -686,6 +686,26 @@ def test_ui_starts_from_selection_and_repositions_saved_group(quant_project, tmp
         page.screenshot(path=str(tmp_path / 'auto-placement.png'))
 
 
+def test_selected_excel_exports_only_the_current_group(quant_project):
+    root, client, project, _, _ = quant_project
+    project, ids = multi_group_project(client, project)
+    project, unfinished = start(client, project)
+    with browser_page(root) as (page, _, _):
+        page.get_by_role('tab', name='3. 定量(Optional)').click()
+        page.locator('[data-panel="PANEL_K"]').click()
+        page.locator(f'[data-group="{ids[1]}"]').click()
+        button = page.get_by_role('button', name='Excel（選択中）', exact=True)
+        expect(button).to_be_enabled()
+        expect(page.get_by_role('button', name='Excel（全件）')).to_be_disabled()
+        with page.expect_download() as download:
+            button.click()
+        book = load_workbook(io.BytesIO(download.value.path().read_bytes()))
+        assert len(book.sheetnames) == 2
+        assert book.active['F2'].value == group_of(project, ids[1])['results']['rows'][0]['net_signal']
+        page.locator(f'[data-group="{unfinished["group_id"]}"]').click()
+        expect(button).to_be_disabled()
+
+
 def test_one_ui_download_contains_every_group(quant_project):
     root, client, project, _, _ = quant_project
     multi_group_project(client, project)

@@ -143,8 +143,9 @@
       <h2>結果</h2>
       <div class="actions">
         <button class="primary" disabled={!canCompute} on:click={oncompute}>計算</button>
+        <button disabled={!current} on:click={() => onexcel(group.group_id)}>Excel（選択中）</button>
         {#if current && allComputed}
-          <button on:click={onexcel} data-testid="quant-excel">Excel（全件）</button>
+          <button on:click={() => onexcel()} data-testid="quant-excel">Excel（全件）</button>
         {:else}<button disabled title="すべての定量を計算してから出力できます">Excel（全件）</button>{/if}
         {#if current}
           <a class="button" href={csvUrl} download={csvName} data-testid="quant-csv">CSV</a>

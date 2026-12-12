@@ -26,7 +26,15 @@ ImageJの `RawIntDen` はROI内の画素値の総和である。バンドと背�
 
 公開プロトコルでも、矩形を移動してバンドと近傍の背景を測り、全バンドで矩形サイズを変えない手順が示されている。本計画ではこのROI操作を採用する。同論文の複数露光を用いる回帰解析は初版の対象外とする。[Cañada-García & Arévalo, 2023](https://en.bio-protocol.org/pdf/Bio-protocol4667.pdf)
 
-Pythonでは、`tifffile` で元の画素配列を読み、NumPyで矩形を切り出して総和と平均を計算する。整数の桁あふれ・符号なし整数の減算を避けるため、集計・背景補正は `float64` で行う。[tifffile公式](https://github.com/cgohlke/tifffile)、[NumPy公式: sum](https://numpy.org/doc/stable/reference/generated/numpy.sum.html)
+Pythonでは、`tifffile` で元の画素配列を読み、NumPyでROIに入る画素の総和と平均を計算する。背景補正には元の強度と実際に数えたバンド画素数を使う。[tifffile公式](https://github.com/cgohlke/tifffile)、[NumPy公式: sum](https://numpy.org/doc/stable/reference/generated/numpy.sum.html)
+
+### Step 2の回転と定量座標
+
+- 定量は選んだ露光のRAWプレビューを、Step 2のバンド選択の向きで表示する。位置合わせがない露光には段の角度だけを適用し、初期枠は手動調整用として扱う。
+- 回転後に新規作成・再配置した枠は、回転したRAW全体の外接矩形の左上を原点とする座標で保存する。`roi_rotation_deg` は時計回りを正とし、CSV・Excelにも記録する。未設定の既存グループは従来のRAW座標のまま。
+- 計算では元の16-bit画素を補間・複製せず、画素中心が枠の内側（左・上辺を含み、右・下辺を除く）にある画素だけを数える。90度単位では幅×高さが画素数になる。微調整では同じサイズの枠でも含まれる画素数が異なることがある。枠を画像のない余白に置くことはできない。
+- 計算後にStep 2の向きを変更しても、保存済みの枠は同じRAW画素に重なり、レーン番号や結果は変わらない。新しい向きで枠を作り直すには「バンド選択から枠を再配置」を使い、再計算する。
+- 同じ段の露光を切り替えると、互換のあるRAWには直前の枠の位置・共通サイズ・回転・レーン順をプレビューする。「定量グループを追加」でその枠を保存し、選択したRAWで計算する。既存グループは上書きせず、保存済みの配置と結果はグループ名を選ぶと表示する。寸法・座標対応・レーン構成が互換でない場合は理由を表示し、「新しい枠で開始」を選ぶまで仮配置しない。
 
 ### 後の拡張にする方法
 
@@ -144,7 +152,8 @@ relative[i] = normalized[i] / normalized[基準レーン]
 
 既存の `expected_revision` を使って、次の操作を追加する。
 
-- `POST /api/start_quantification` `{panel_id, capture_id?, expected_revision}`: グループの初期化。定量用の16-bitグレースケール元画像が無い・ハッシュが一致しない場合は422。初期ROIはバンド選択の範囲・レーン境界（隙間を含む）・回転補正をraw16座標に戻して仮配置する。対応付け済みの表示画像とraw16に変換がなく、縦横比が一致する場合は寸法比で推定し、その旨を `placement_note` に表示する。範囲や対応が不明なら等間隔の仮配置と理由を返す。計算は行わない。
+- `POST /api/start_quantification` `{panel_id, capture_id?, expected_revision, layout_group_id?}`: 新規グループを作成する。`layout_group_id` を指定すると同じ段の保存済みグループから枠の形状・順序・回転だけを引き継ぐ。元の設定・結果は引き継がず、非互換の場合は422でプロジェクトを変更しない。IDを省略した場合はバンド選択の範囲・レーン境界・回転を使って仮配置し、範囲や対応が不明なら等間隔に仮配置して理由を返す。いずれも定量用RAWの欠落やハッシュ不一致は422。計算は行わない。
+- `GET /api/quantification_capture_info/{capture_id}?panel_id=…&layout_group_id=…`: 露光切替の読み取り専用プレビュー。`layout_group_id` を指定すると互換の枠と表示変換を返す。非互換時は画像情報と `layout_error` を返す。
 - `POST /api/place_quantification` `{group_id, expected_revision}`: 現在のバンド選択から再配置し、結果を消去する。既存の極性・飽和しきい値・除外状態は保持する。配置できない場合は422で、既存の枠と結果を保持する。
 - `POST /api/update_quantification` `{group_id, width_px?, height_px?, signal_polarity?, source_confirmed?, saturation_value?, lanes?, expected_revision}`: 共通サイズ・極性・確認状態・飽和上限・レーン位置の更新。サイズ変更は全レーンと背景枠の中心を保ち、画像外になる変更は422。レーンごとのサイズ指定は受け付けない。いずれの変更でも `results` を消す。
 - `POST /api/compute_quantification` `{group_id, expected_revision}`: 現設定の再検証、計算、結果の保存。raw16元画像を検証して計算する。手動の確認チェックは不要（`source_confirmed` は旧版互換のため保持）。背景補正は `float64` で行い、負値は保持し、飽和したレーンは `net_signal = null` にする。範囲外・バンドと背景の重複は422。

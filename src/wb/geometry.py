@@ -129,6 +129,23 @@ def require_within_frame(polygon, width, height):
         raise OutOfFrameError(f"polygon extends outside frame {width} x {height}")
 
 
+def require_band_crop(polygon, width, height, *, rotation_padding=False):
+    """Validate a band quadrilateral; rotated crops may overhang, but must intersect."""
+    if not rotation_padding:
+        return require_within_frame(polygon, width, height)
+    points = np.asarray(polygon, dtype=np.float64)
+    if width > 0 and height > 0 and points.shape == (4, 2) and np.isfinite(points).all():
+        frame = Rect(0, 0, width, height).corners()
+        # Separating axes of the two convex quadrilaterals. A shared edge is not area.
+        edges = points[1:3] - points[:2]
+        axes = np.vstack((np.eye(2), edges[:, ::-1] * [-1, 1]))
+        crop_proj, frame_proj = points @ axes.T, frame @ axes.T
+        if (np.minimum(crop_proj.max(axis=0), frame_proj.max(axis=0)) >
+                np.maximum(crop_proj.min(axis=0), frame_proj.min(axis=0))).all():
+            return
+    raise OutOfFrameError(f"band crop does not overlap frame {width} x {height}")
+
+
 @dataclass(frozen=True)
 class PanelGeometry:
     transform: Affine

@@ -21,6 +21,7 @@ OPERATIONS = {
     "undo": api.undo,
     "redo": api.redo,
     "rotate_panel": api.rotate_panel,
+    "rotate_selection": api.rotate_selection,
     "start_quantification": api.start_quantification,
     "place_quantification": api.place_quantification,
     "update_quantification": api.update_quantification,
@@ -162,19 +163,57 @@ def create_app(project_dir):
         except Exception as exc:
             raise_http(exc)
 
+    def quantification_png(raw):
+        import io
+        import numpy as np
+        from PIL import Image
+
+        # Stretch each preview for display only; calculation always uses raw pixels.
+        a = raw.astype(np.float64)
+        lo, hi = float(a.min()), float(a.max())
+        a = ((a-lo)*255/(hi-lo)).astype('uint8') if hi > lo else np.zeros(a.shape, dtype='uint8')
+        out = io.BytesIO()
+        Image.fromarray(a).save(out, format='PNG')
+        return Response(out.getvalue(), media_type='image/png')
+
     @app.get('/api/quantification_source/{group_id}.png')
     def quantification_source(group_id: str):
         try:
-            import io
-            import numpy as np
-            from PIL import Image
             Q, p, g = quantification_context(group_id)
-            a = Q.load(p, location.parent, g).astype(np.float64)
-            lo, hi = float(a.min()), float(a.max())
-            a = ((a-lo)*255/(hi-lo)).astype('uint8') if hi > lo else np.zeros(a.shape, dtype='uint8')
-            out = io.BytesIO()
-            Image.fromarray(a).save(out, format='PNG')
-            return Response(out.getvalue(), media_type='image/png')
+            return quantification_png(Q.load(p, location.parent, g))
+        except Exception as exc:
+            raise_http(exc)
+
+    @app.get('/api/quantification_capture_info/{capture_id}')
+    def quantification_capture_info(capture_id: str, panel_id: str | None = None, layout_group_id: str | None = None):
+        from wb import quantification as Q
+        from wb.quantification_geometry import RoiFrame
+        from wb.quantification_placement import carried_layout, view_angle
+        try:
+            p = api._load(location)
+            raw = Q.load_capture(p, location.parent, capture_id)
+            angle, layout, layout_error = 0.0, None, ''
+            if panel_id is not None:
+                panel = Q.find(p.panels, 'panel_id', panel_id)
+                capture = Q.find(p.captures, 'capture_id', capture_id)
+                frame = Q.capture_frame(p, capture)
+                angle = view_angle(p, panel, capture_id, frame.frame_id)
+                if layout_group_id is not None:
+                    try:
+                        layout = carried_layout(p, location.parent, panel, capture, frame, raw, layout_group_id)
+                    except (ValueError, OSError) as exc:
+                        layout_error = str(exc)
+            roi_angle = (layout['roi_rotation_deg'] or 0.0) if layout else 0.0
+            return dict(capture_id=capture_id, **RoiFrame(raw.shape, roi_angle).view_info(angle),
+                        **(dict(layout=layout, layout_error=layout_error) if layout_group_id is not None else {}))
+        except Exception as exc:
+            raise_http(exc)
+
+    @app.get('/api/quantification_capture/{capture_id}.png')
+    def quantification_capture(capture_id: str):
+        from wb import quantification as Q
+        try:
+            return quantification_png(Q.load_capture(api._load(location), location.parent, capture_id))
         except Exception as exc:
             raise_http(exc)
 

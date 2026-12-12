@@ -4,8 +4,17 @@
   export let panels = [];
   export let busy = false;
   export let pending = false;       // lane edits not yet saved
-  export let panelId = '';
-  export let groupId = '';
+  export let saveError = false;
+  export let onretry;
+  export let ondiscard;
+  export let formChanged = false;
+  export let panel;
+  export let groups = [];
+  export let captures = [];
+  export let captureId = '';
+  export let rawSources;
+  export let onpanel;
+  export let oncapture;
   export let selectedLaneId = null;
   export let group = null;
   export let lanes = [];
@@ -20,14 +29,7 @@
   export let csvUrl = '';
 
   const csvName = 'quantification.csv';
-  $: panel = panels.find(p => p.panel_id === panelId);
-  $: groups = (project.quantification_groups || []).filter(g => g.panel_id === panelId);
-  $: imageSet = project.image_sets.find(s => s.image_set_id === panel?.image_set_id)
-    || project.image_sets.find(s => s.image_set_id === project.membrane_regions.find(r => r.region_id === panel?.region_id)?.image_set_id);
-  $: rawSources = new Set(project.sources.filter(s => s.representation_kind === 'analysis_export_candidate' && s.relative_path && s.quant_eligibility !== 'presentation_only' && s.image?.dtype === 'uint16' && ['gray', 'grayscale', 'grey'].includes(s.image?.channels?.toLowerCase())).map(s => s.source_asset_id));
-  $: captures = project.captures.filter(c => (imageSet ? imageSet.capture_ids.includes(c.capture_id) : c.capture_id === panel?.selected_exposure_id) && rawSources.has(c.analysis_source_asset_id));
-  let captureId = '';
-  $: if (!captures.some(c => c.capture_id === captureId)) captureId = captures.some(c => c.capture_id === panel?.selected_exposure_id) ? panel.selected_exposure_id : captures[0]?.capture_id || '';
+  $: eligibleCapture = captures.some(c => c.capture_id === captureId);
   const seconds = c => c.exposure_s != null ? `${Number(c.exposure_s)}s` : c.capture_id;
   const panelName = p => p.label || project.membrane_regions.find(r => r.region_id === p.region_id)?.user_label || p.panel_id;
   const countFor = id => (project.quantification_groups || []).filter(g => g.panel_id === id).length;
@@ -45,6 +47,8 @@
   }
   $: savedSaturation = group?.saturation_value == null ? '' : String(group.saturation_value);
   $: formChanged = !!group && (polarity !== group.signal_polarity || saturation.trim() !== savedSaturation);
+  $: selectionLocked = busy || pending || formChanged;
+  $: canStart = !selectionLocked && eligibleCapture && !!info && !infoError && !info.layout_error;
   $: size = {width: group?.width_px ?? 0, height: group?.height_px ?? 0};
   $: issues = overlapIssues(lanes, size);
   $: results = group?.results;
@@ -61,6 +65,11 @@
     saturationError = '';
     onsettings({signal_polarity: polarity, saturation_value: value}, '計算設定を保存しました');
   }
+  function discardSettings() {
+    polarity = group.signal_polarity;
+    saturation = savedSaturation;
+    saturationError = '';
+  }
 </script>
 
 <div class="quant" data-testid="quant-pane">
@@ -69,8 +78,8 @@
     {#if panels.length}
       <div class="rows" role="group" aria-label="定量する段">
         {#each panels as p (p.panel_id)}
-          <button class="row" class:active={p.panel_id === panelId} aria-pressed={p.panel_id === panelId} disabled={busy || pending}
-            data-panel={p.panel_id} on:click={() => { panelId = p.panel_id; groupId = ''; }}>
+          <button class="row" class:active={p.panel_id === panel?.panel_id} aria-pressed={p.panel_id === panel?.panel_id} disabled={selectionLocked}
+            data-panel={p.panel_id} on:click={() => onpanel(p.panel_id)}>
             <span class="name">{panelName(p)}</span>
             <span class="meta">{project.membrane_regions.find(r => r.region_id === p.region_id)?.user_label || ''}</span>
             {#if countFor(p.panel_id)}<span class="count" title="定量グループ数">定量 {countFor(p.panel_id)}</span>{/if}
@@ -81,23 +90,31 @@
     {#if panel}
       <div class="start">
         <label>露光
-          <select bind:value={captureId} disabled={busy || pending || !captures.length} aria-label="定量に使う露光">
+          <select value={captureId} on:change={event => oncapture(event.currentTarget.value)} disabled={selectionLocked || !captures.length} aria-label="定量に使う露光">
+            {#if captureId && !eligibleCapture}<option value={captureId} disabled>保存済みの露光（選択不可）</option>{/if}
             {#each captures as c (c.capture_id)}
               <option value={c.capture_id}>{seconds(c)}{c.capture_id === panel.selected_exposure_id ? '（図の採用露光）' : ''}</option>
             {/each}
           </select>
         </label>
-        <button class="primary" disabled={busy || pending || !captureId} on:click={() => onstart(panel.panel_id, captureId)}>
+        <button class="primary" disabled={!canStart} on:click={() => onstart(panel.panel_id, captureId)}>
           {groups.length ? '定量グループを追加' : '定量を開始'}
         </button>
       </div>
+      {#if eligibleCapture}<p class="help">プレビューの明暗は画像ごとに調整します。定量には16-bit元画像の値を使います。</p>{/if}
+      {#if info?.layout_error}
+        <p class="warn" role="alert">枠を引き継げません。{info.layout_error}。元の枠は保存済みグループに残ります。</p>
+        <button disabled={selectionLocked || !eligibleCapture} on:click={() => onstart(panel.panel_id, captureId, false)}>新しい枠で開始</button>
+      {:else if info?.layout}
+        <p class="help" role="status">直前の枠を表示しています。グループを追加してから編集・計算できます。</p>
+      {/if}
     {/if}
     {#if panel && !captures.length}<p class="warn" role="status" data-testid="quant-no-raw">raw16元画像がないため定量できません。raw16 TIFFを取り込んでください。</p>{/if}
     {#if groups.length}
       <div class="groups" role="group" aria-label="定量グループ">
         {#each groups as g (g.group_id)}
-          <button class="chip" class:active={g.group_id === groupId} aria-pressed={g.group_id === groupId} disabled={busy || pending}
-            data-group={g.group_id} on:click={() => groupId = g.group_id}>
+          <button class="chip" class:active={g.group_id === group?.group_id} aria-pressed={g.group_id === group?.group_id} disabled={selectionLocked}
+            data-group={g.group_id} on:click={() => oncapture(g.capture_id, g.group_id)}>
             {groupTitle(g, project, numberOf(g))}
             <span class="state">{g.results ? '計算済み' : '未計算'}</span>
           </button>
@@ -124,7 +141,11 @@
         {#if current}
           <a class="button" href={csvUrl} download={csvName} data-testid="quant-csv">CSV</a>
         {:else}<button disabled title="計算してから出力できます">CSV</button>{/if}
-        {#if pending}<span class="help" role="status">位置を保存中</span>{/if}
+        {#if saveError}
+          <span class="warn" role="alert">枠の変更を保存できませんでした。</span>
+          <button disabled={busy} on:click={onretry}>枠の保存を再試行</button>
+          <button disabled={busy} on:click={ondiscard}>枠の変更を破棄</button>
+        {:else if pending}<span class="help" role="status">位置を保存中</span>{/if}
         {#if formChanged}<span class="help" role="status">計算設定を保存してください。</span>{/if}
       </div>
       {#if !allComputed && project.quantification_groups.length > 1}<p class="help">未計算の定量があります。全件を計算するとExcelにまとめて出力できます。</p>{/if}
@@ -164,7 +185,7 @@
     <details class="settings">
       <summary>計算設定</summary>
       <button disabled={!sourceReady || busy || pending} on:click={onplace}>バンド選択から枠を再配置</button>
-      <p class="help">現在の枠と計算結果を置き換えます。</p>
+      <p class="help">バンド選択の向きに合わせて、現在の枠と計算結果を置き換えます。</p>
       <fieldset class="polarity" disabled={busy}>
         <legend>信号の向き</legend>
         {#each Object.entries(polarityNames) as [value, name]}
@@ -178,6 +199,7 @@
       {#if saturationError}<p class="error" role="alert">{saturationError}</p>{/if}
       <div class="actions">
         <button disabled={busy || pending || !formChanged} on:click={saveSettings}>設定を保存</button>
+        {#if formChanged}<button disabled={busy} on:click={discardSettings}>設定の変更を破棄</button>{/if}
       </div>
     </details>
   {/if}

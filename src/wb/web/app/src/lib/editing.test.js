@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dragTop, dragBottom, dragLeft, dragRight, dragAngle, draftBox, turnBetween, zoomedView, validCrop } from './editing.js';
+import { dragTop, dragBottom, dragLeft, dragRight, wrapAngle, draftBox, turnBetween, zoomedView, validCrop } from './editing.js';
 
 const frame = {width: 100, height: 80};
 const center = [50, 40];
@@ -28,11 +28,10 @@ test('a band thinner than the minimum can move but not shrink', () => {
   assert.equal(dragTop(31, thin, center, frame), 30);
   assert.equal(dragTop(29.25, thin, center, frame), 29.25);
 });
-test('rotation stops before a corner leaves the frame', () => {
-  const wide = {...live, rect: {x0: 3, x1: 97}, left: 3, right: 97};
-  const angle = dragAngle(60, wide, center, frame);
-  assert.ok(angle < 60 && angle > 2.5 && validCrop({...wide.rect, y0: wide.top, y1: wide.bottom}, angle, center, frame));
-  assert.equal(dragAngle(3, live, center, frame), 3);
+test('angle controls pass through the ±180° seam without stopping', () => {
+  assert.equal(wrapAngle(180), 180);
+  assert.equal(wrapAngle(181), -179);
+  assert.equal(wrapAngle(-181), 179);
 });
 test('draftBox normalizes drag direction, enforces minimum size, and clamps rotated boxes inside frame', () => {
   const small = draftBox([12, 15], [15, 18], frame);

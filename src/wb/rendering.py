@@ -21,7 +21,7 @@ from wb.geometry import (
     marker_panel_transform,
     marker_x_span,
     polygon_within_frame,
-    require_within_frame,
+    require_band_crop,
     warp,
 )
 
@@ -168,7 +168,9 @@ def render_panel(project, project_dir, panel_id, capture_id):
     d, crop = display_parts(project, panel)
     a = exposure_to_reference(project, capture_id, dg.reference_frame_id)
     frame = frame_for_capture(project, capture_id)
-    require_within_frame(crop_polygon_in_source(a, d, crop), frame.width, frame.height)
+    polygon = crop_polygon_in_source(a, d, crop)
+    require_band_crop(polygon, frame.width, frame.height, rotation_padding=dg.rotation_padding)
+    padded = dg.rotation_padding and not polygon_within_frame(polygon, frame.width, frame.height)
     reference = _find(project.frames, "frame_id", dg.reference_frame_id)
     reference_source = _find(project.sources, "source_asset_id", reference.source_asset_id)
     if (
@@ -181,6 +183,13 @@ def render_panel(project, project_dir, panel_id, capture_id):
 
     def draw(pixels):
         image = warp(pixels, geom.transform, geom.out_width, geom.out_height, border_value=(255, 255, 255))
+        if padded:
+            # An out-of-frame output pixel center is pure white, even where
+            # the interpolation kernel would still touch source pixels.
+            y, x = np.ogrid[:geom.out_height, :geom.out_width]
+            for (u, v, offset), limit in zip(geom.transform.inverse().matrix[:2], (frame.width, frame.height)):
+                source_coord = u * (x + .5) + v * (y + .5) + offset
+                image[(source_coord < 0) | (source_coord >= limit)] = 255
         if geom.content_height < geom.out_height:
             image[int(geom.content_height) :] = 255
         return image
@@ -196,6 +205,7 @@ def render_panel(project, project_dir, panel_id, capture_id):
             "matrix": geom.transform.matrix.tolist(),
             "size": [geom.out_width, geom.out_height],
             "content_height": geom.content_height,
+            **({"rotation_padding": True} if padded else {}),
         },
         draw,
         geom.content_height,

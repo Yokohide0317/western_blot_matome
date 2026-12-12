@@ -10,7 +10,7 @@ from pathlib import Path
 
 from wb import project as P
 from wb.readiness import output_readiness, REASON_TEXT
-from wb.geometry import Affine, Rect, require_within_frame
+from wb.geometry import Affine, Rect, require_band_crop, require_within_frame
 from wb.ingest import folder_files, scan_archive, scan_folder, materialize_archive, read_metadata_xlsx
 from wb.model import DisplayGeometry, FramePolygon, Transform
 
@@ -171,14 +171,20 @@ def _apply_display_geometry(
 ):
     """Validate and apply a display-geometry edit; returns the new project, nothing is saved."""
     panel = _get(project.panels, "panel_id", panel_id)
+    rect = Rect(**(crop_rect.model_dump() if hasattr(crop_rect, "model_dump") else crop_rect))
+    transform = Affine.rotation_about(rotation_center, rotation_deg, reference_frame_id, "RECT_" + panel_id)
+    return _store_display_geometry(project, panel, transform, rotation_center, rect, target_width_px, lane_layout)
+
+
+def _store_display_geometry(project, panel, transform, center, rect, target_width_px, lane_layout,
+                            *, rotation_padding=False, marker_dx=0):
+    panel_id, reference_frame_id = panel.panel_id, transform.from_frame_id
     frame = _get(project.frames, "frame_id", reference_frame_id)
     region = _get(project.membrane_regions, "region_id", panel.region_id)
     if region.reference_frame_id and region.reference_frame_id != reference_frame_id:
         raise ValueError("表示範囲とメンブレンの基準画像が異なります")
-    rect = Rect(**(crop_rect.model_dump() if hasattr(crop_rect, "model_dump") else crop_rect))
-    rectified = "RECT_" + panel_id
-    transform = Affine.rotation_about(rotation_center, rotation_deg, reference_frame_id, rectified)
-    require_within_frame(transform.inverse().apply(rect.corners()), frame.width, frame.height)
+    require_band_crop(transform.inverse().apply(rect.corners()), frame.width, frame.height,
+                      rotation_padding=rotation_padding)
     tid = "TR_D_" + panel_id
     prior = next((t for t in project.transforms if t.transform_id == tid), None)
     if prior:
@@ -190,23 +196,24 @@ def _apply_display_geometry(
                 "reference_to_rectified",
                 "confirmed",
                 prior.revision + 1 if prior else 1,
-                {"center": list(rotation_center)},
+                {"center": list(center)},
             )
         )
     )
     dg = DisplayGeometry(
         reference_frame_id=reference_frame_id,
-        rectified_frame_id=rectified,
+        rectified_frame_id=transform.to_frame_id,
         reference_to_rectified_transform_id=tid,
         crop_rect=rect.__dict__,
         target_width_px=target_width_px,
         lane_layout=lane_layout or {},
+        rotation_padding=rotation_padding,
     )
     project = P.set_display_geometry(project, panel_id, dg)
-    return _carry_marker_x(project, panel_id, panel.display_geometry)
+    return _carry_marker_x(project, panel_id, panel.display_geometry, marker_dx)
 
 
-def _carry_marker_x(project, panel_id, previous):
+def _carry_marker_x(project, panel_id, previous, dx=0):
     """Keep a hand-set marker x range across crop edits while it still fits the colorimetric image."""
     from wb.rendering import marker_rect, marker_rect_fits
 
@@ -214,7 +221,7 @@ def _carry_marker_x(project, panel_id, previous):
     if old is None:
         return project
     panel = _get(project.panels, "panel_id", panel_id)
-    panel.display_geometry.marker_x = old.model_copy()
+    panel.display_geometry.marker_x = old.model_copy(update={"x0": old.x0 + dx, "x1": old.x1 + dx})
     rect = marker_rect(project, panel)
     if rect is None or not marker_rect_fits(project, panel, rect):
         panel.display_geometry.marker_x = None
@@ -920,6 +927,36 @@ def rows(project_dir, panel=None):
     ]
 
 
+def rotate_selection(project_dir, panel_id, degrees, expected_revision):
+    """Set the rectification angle about the existing selection's image-space center."""
+    if type(degrees) not in (int, float) or not -180 <= degrees <= 180:
+        raise ValueError('角度は-180〜180度で指定してください')
+
+    from wb.rendering import display_parts
+
+    project = _load(project_dir)
+    panel = _get(project.panels, 'panel_id', panel_id)
+    d, rect = display_parts(project, panel)
+    dg = panel.display_geometry
+    frame = _get(project.frames, 'frame_id', dg.reference_frame_id)
+    rect_to_ref = d.inverse()
+    require_band_crop(rect_to_ref.apply(rect.corners()), frame.width, frame.height,
+                      rotation_padding=dg.rotation_padding)
+
+    cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
+    center = rect_to_ref.apply([cx, cy])
+    dx, dy = center - [cx, cy]
+    # Rebase the rectified coordinates to keep a pure rotation (even at 0°).
+    # Absolute lane/marker x coordinates move with that coordinate origin.
+    crop = Rect(rect.x0 + dx, rect.y0 + dy, rect.x1 + dx, rect.y1 + dy)
+    layout = dg.lane_layout.model_dump()
+    layout['centers_x'] = [x + dx for x in layout['centers_x']]
+    transform = Affine.rotation_about(center, degrees, dg.reference_frame_id, 'RECT_' + panel_id)
+    project = _store_display_geometry(project, panel, transform, center, crop, dg.target_width_px, layout,
+                                      rotation_padding=True, marker_dx=dx)
+    return _save(project_dir, project, expected_revision, 'rotate_selection')
+
+
 def rotate_panel(project_dir, panel_id, degrees, expected_revision):
     """Quarter-turn the output while keeping the same source-image footprint."""
     import math
@@ -951,8 +988,9 @@ def rotate_panel(project_dir, panel_id, degrees, expected_revision):
         layout['centers_x'] = [float(2 * center[0] - x) for x in reversed(layout['centers_x'])]
         layout['boundaries'] = [1 - x for x in reversed(layout['boundaries'])]
         layout['spans'] = [(1 - end, 1 - start) for start, end in reversed(layout['spans'])]
-    project = _apply_display_geometry(project, panel_id, dg.reference_frame_id, angle + degrees,
-                                      center, crop, dg.target_width_px, layout)
+    transform = Affine.rotation_about(center, angle + degrees, dg.reference_frame_id, 'RECT_' + panel_id)
+    project = _store_display_geometry(project, panel, transform, center, Rect(**crop), dg.target_width_px, layout,
+                                      rotation_padding=dg.rotation_padding)
     _get(project.panels, 'panel_id', panel_id).display_geometry.marker_x = None
     return _save(project_dir, project, expected_revision, 'rotate_panel')
 
@@ -1238,7 +1276,8 @@ def duplicate_panel(project_dir, panel_id, expected_revision):
         transform = _get(project.transforms, "transform_id", dg.reference_to_rectified_transform_id)
         frame = _get(project.frames, "frame_id", dg.reference_frame_id)
         rect = Rect(**dg.crop_rect.model_dump())
-        require_within_frame(Affine.from_json(transform.model_dump()).inverse().apply(rect.corners()), frame.width, frame.height)
+        require_band_crop(Affine.from_json(transform.model_dump()).inverse().apply(rect.corners()),
+                          frame.width, frame.height, rotation_padding=dg.rotation_padding)
     ordered = _ordered_panels(project)
     ordered.insert(ordered.index(source) + 1, panel)
     project.panels.append(panel)
@@ -1982,27 +2021,28 @@ def approve_all(project_dir, evidence, expected_revision):
     return _save(project_dir, project, expected_revision, "approve_all", summary)
 
 
-def start_quantification(project_dir, panel_id, expected_revision, capture_id=None):
+def start_quantification(project_dir, panel_id, expected_revision, capture_id=None, layout_group_id=None):
+    """Create an independent group, optionally using another exposure's ROI geometry."""
     from wb import quantification as Q
-    from wb.quantification_placement import initial
+    from wb.quantification_placement import carried_layout, initial
     from wb.model import QuantificationGroup
     import uuid
     p = _load(project_dir)
     panel = _get(p.panels, 'panel_id', panel_id)
     capture = _get(p.captures, 'capture_id', capture_id or panel.selected_exposure_id)
-    source_id = capture.analysis_source_asset_id
-    if not source_id:
-        raise ValueError(Q.RAW16_REQUIRED)
-    frames = [f for f in p.frames if f.source_asset_id == source_id]
-    if len(frames) != 1:
-        raise ValueError('定量用画像のページを一意に指定できません')
+    frame = Q.capture_frame(p, capture)
     count = panel.display_geometry.lane_layout.lane_count if panel.display_geometry else None
     count = count or _get(p.membrane_regions, 'region_id', panel.region_id).lane_count
     if not count:
         raise ValueError('先にバンド選択でレーン数を設定してください')
-    g = QuantificationGroup(group_id=uuid.uuid4().hex, panel_id=panel_id, capture_id=capture.capture_id, source_asset_id=source_id, frame_id=frames[0].frame_id, width_px=1, height_px=1, lanes=[dict(lane_id=i+1,x=0,y=0,background_x=0,background_y=1) for i in range(count)])
-    a = Q.load(p, P.locate(project_dir).parent, g)
-    g = initial(p, panel, g, a)
+    g = QuantificationGroup(group_id=uuid.uuid4().hex, panel_id=panel_id, capture_id=capture.capture_id, source_asset_id=frame.source_asset_id, frame_id=frame.frame_id, width_px=1, height_px=1, lanes=[dict(lane_id=i+1,x=0,y=0,background_x=0,background_y=1) for i in range(count)])
+    root = P.locate(project_dir).parent
+    a = Q.load(p, root, g)
+    if layout_group_id is None:
+        g = initial(p, panel, g, a)
+    else:
+        layout = carried_layout(p, root, panel, capture, frame, a, layout_group_id)
+        g = g.model_copy(update={**layout, 'placement_note': '直前の露光から枠の配置を引き継ぎました。'})
     p.quantification_groups.append(g)
     return _save(project_dir,p,expected_revision,'start_quantification')
 

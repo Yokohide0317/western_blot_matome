@@ -240,6 +240,26 @@ def test_start_rejects_changed_source_bytes(quant_project):
     assert bad.status_code == 422
 
 
+@pytest.mark.parametrize('invalid', ['unknown', 'no_raw', 'changed', 'ambiguous_page'])
+def test_capture_preview_refuses_invalid_raw_without_fallback(quant_project, invalid):
+    root, client, _, _, source_path = quant_project
+    capture_id = 'C1'
+    if invalid == 'unknown':
+        capture_id = 'missing'
+    elif invalid == 'changed':
+        tifffile.imwrite(source_path, np.zeros((HEIGHT, WIDTH), dtype=np.uint16))
+    else:
+        location = P.locate(root)
+        stored = P.load_project(location)
+        if invalid == 'no_raw':
+            stored.captures[0].analysis_source_asset_id = None
+        else:
+            stored.frames.append(stored.frames[0].model_copy(update={'frame_id': 'F2'}))
+        P.save_project(stored, location, stored.project_revision)
+    for path in (f'quantification_capture_info/{capture_id}', f'quantification_capture/{capture_id}.png'):
+        assert client.get(f'/api/{path}').status_code == 422
+
+
 def test_shared_size_only_and_fixed_centres(quant_project):
     _, client, project, _, _ = quant_project
     project, group = start(client, project)

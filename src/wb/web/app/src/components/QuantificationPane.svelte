@@ -170,6 +170,9 @@
         {#if current}
           <a class="button" href={csvUrl} download={csvName} data-testid="quant-csv">CSV</a>
         {:else}<button disabled title="計算してから出力できます">CSV</button>{/if}
+        {#if sourceReady && !selectionLocked}
+          <a class="button" href={`api/quantification_overlay/${encodeURIComponent(group.group_id)}.png?revision=${project.project_revision}`} download="quantification-rois.png" title="水色はバンド枠、橙色は背景枠です">定量枠付きPNG</a>
+        {/if}
         {#if saveError}
           <span class="warn" role="alert">枠の変更を保存できませんでした。</span>
           <button disabled={busy} on:click={onretry}>枠の保存を再試行</button>

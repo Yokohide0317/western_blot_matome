@@ -1,5 +1,6 @@
 <script>
   import LoadingControl from './LoadingControl.svelte';
+  import RelativeQuantification from './RelativeQuantification.svelte';
   import { groupTitle, laneName, overlapIssues, statusLabel, statusMark, formatNumber, polarityNames } from '../lib/quantification.js';
   export let project;
   export let panels = [];
@@ -224,6 +225,7 @@
       {#if current}<p class="help">この表の補正後強度は背景を差し引いた値です。</p>{/if}
       {#key group.group_id}
         <LoadingControl {project} {group} {current}/>
+        <RelativeQuantification {group} {current} revision={project.project_revision}/>
       {/key}
     </section>
 

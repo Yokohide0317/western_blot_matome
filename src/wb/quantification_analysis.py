@@ -6,11 +6,18 @@ from pydantic import BaseModel, ConfigDict, PositiveInt
 from wb import quantification as Q
 
 
-class NormalizationRequest(BaseModel):
+class AnalysisRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     revision: int
+
+
+class NormalizationRequest(AnalysisRequest):
     control_group_id: str
     pairs: dict[int, PositiveInt]
+
+
+class RelativeRequest(AnalysisRequest):
+    reference_lane_id: PositiveInt
 
 
 def current_rows(project, root, group):
@@ -63,4 +70,25 @@ def normalization(project, root, target, control, pairs):
         else:
             value, reason = ratio(signal, base)
         results.append(dict(lane_id=lane.lane_id, control_lane_id=control_id, value=value, reason=reason))
+    return results
+
+
+def relative_values(project, root, group, reference_lane_id):
+    rows, error = current_rows(project, root, group)
+    baseline, reference_reason = eligible_signal(rows, error, reference_lane_id)
+    results = []
+    for lane in group.lanes:
+        signal, target_reason = eligible_signal(rows, error, lane.lane_id)
+        value, percent = None, None
+        if target_reason:
+            reason = f'対象: {target_reason}'
+        elif reference_reason:
+            reason = f'基準: {reference_reason}'
+        else:
+            value, reason = ratio(signal, baseline)
+            if value is not None:
+                percent = value * 100
+                if not isfinite(percent):
+                    value, percent, reason = None, None, '有効な百分率を計算できません'
+        results.append(dict(lane_id=lane.lane_id, value=value, percent=percent, reason=reason))
     return results

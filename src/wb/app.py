@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from wb import api, project, rendering
 from wb.geometry import fit_lane_centers, lane_crop_x
 from wb.readiness import REASON_TEXT
-from wb.quantification_analysis import NormalizationRequest, normalization
+from wb.quantification_analysis import NormalizationRequest, RelativeRequest, normalization, relative_values
 
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -166,18 +166,28 @@ def create_app(project_dir):
         except Exception as exc:
             raise_http(exc)
 
+    def require_analysis_revision(saved, revision):
+        if revision != saved.project_revision:
+            raise HTTPException(409, 'プロジェクトが更新されました。読み直してから実行してください。')
+
     @app.post('/api/quantification_normalization/{group_id}')
     def quantification_normalization(group_id: str, payload: NormalizationRequest):
         try:
             _, p, target = quantification_context(group_id)
-            if payload.revision != p.project_revision:
-                raise HTTPException(409, 'プロジェクトが更新されました。読み直してから実行してください。')
+            require_analysis_revision(p, payload.revision)
             control = next((g for g in p.quantification_groups if g.group_id == payload.control_group_id), None)
             if control is target:
                 raise ValueError('対象と別の定量グループを選んでください')
             return {'rows': normalization(p, location.parent, target, control, payload.pairs)}
-        except HTTPException:
-            raise
+        except (ValueError, OSError) as exc:
+            raise_http(exc)
+
+    @app.post('/api/quantification_relative/{group_id}')
+    def quantification_relative(group_id: str, payload: RelativeRequest):
+        try:
+            _, p, group = quantification_context(group_id)
+            require_analysis_revision(p, payload.revision)
+            return {'rows': relative_values(p, location.parent, group, payload.reference_lane_id)}
         except (ValueError, OSError) as exc:
             raise_http(exc)
 

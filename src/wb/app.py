@@ -27,6 +27,7 @@ OPERATIONS = {
     "place_quantification": api.place_quantification,
     "update_quantification": api.update_quantification,
     "compute_quantification": api.compute_quantification,
+    "compute_quantification_batch": api.compute_quantification_batch,
     "set_panel_included": api.set_panel_included,
     "set_membrane_included": api.set_membrane_included,
     "duplicate_panel": api.duplicate_panel,

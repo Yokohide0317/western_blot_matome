@@ -216,6 +216,8 @@
   }
   const qSettings = (patch, message) => mutate('update_quantification', {group_id: qGroup.group_id, ...patch}, message);
   const qCompute = () => mutate('compute_quantification', {group_id: qGroup.group_id}, '計算しました');
+  const qBatch = captureIds => mutate('compute_quantification_batch',
+    {group_id: qGroup.group_id, capture_ids: captureIds}, `${captureIds.length}件の露光を計算しました`);
   async function qDelete(groupId) {
     if (historyBusy || qGroup?.group_id !== groupId) return;
     if (await mutate('delete_quantification', {group_id: groupId}, '定量グループを削除しました')) {
@@ -343,7 +345,7 @@
               saveError={qSaveError} onretry={qCommit} ondiscard={() => { qDraft = null; qSaveError = false; }}
               group={qGroup} lanes={qLanes} info={qInfo} infoError={qInfoError} csvUrl={qGroup ? quantificationCsvUrl(qGroup.group_id) : ''} onexcel={downloadQuantificationExcel}
               onstart={qStart} onsettings={qSettings} onlane={(laneId, change, immediate) => qEdit(lanes => updateLane(lanes, laneId, change), immediate ? 'now' : 'soon')}
-              oncompute={qCompute} ondelete={qDelete} onplace={() => mutate('place_quantification', {group_id: qGroup.group_id}, 'バンド選択から枠を配置しました')}/>
+              oncompute={qCompute} onbatch={qBatch} ondelete={qDelete} onplace={() => mutate('place_quantification', {group_id: qGroup.group_id}, 'バンド選択から枠を配置しました')}/>
           {/if}
         </section>
         <section aria-label="元画像">

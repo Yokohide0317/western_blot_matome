@@ -2034,20 +2034,25 @@ def approve_all(project_dir, evidence, expected_revision):
 
 def start_quantification(project_dir, panel_id, expected_revision, capture_id=None, layout_group_id=None):
     """Create a group, optionally carrying ROI geometry and calculation settings."""
+    project = _load(project_dir)
+    panel = _get(project.panels, 'panel_id', panel_id)
+    capture = _get(project.captures, 'capture_id', capture_id or panel.selected_exposure_id)
+    _new_quantification_group(project, P.locate(project_dir).parent, panel, capture, layout_group_id)
+    return _save(project_dir, project, expected_revision, 'start_quantification')
+
+
+def _new_quantification_group(p, root, panel, capture, layout_group_id):
     from wb import quantification as Q
     from wb.quantification_placement import carried_layout, initial
     from wb.model import QuantificationGroup
     import uuid
-    p = _load(project_dir)
-    panel = _get(p.panels, 'panel_id', panel_id)
-    capture = _get(p.captures, 'capture_id', capture_id or panel.selected_exposure_id)
+
     frame = Q.capture_frame(p, capture)
     count = panel.display_geometry.lane_layout.lane_count if panel.display_geometry else None
     count = count or _get(p.membrane_regions, 'region_id', panel.region_id).lane_count
     if not count:
         raise ValueError('先にバンド選択でレーン数を設定してください')
-    g = QuantificationGroup(group_id=uuid.uuid4().hex, panel_id=panel_id, capture_id=capture.capture_id, source_asset_id=frame.source_asset_id, frame_id=frame.frame_id, width_px=1, height_px=1, lanes=[dict(lane_id=i+1,x=0,y=0,background_x=0,background_y=1) for i in range(count)])
-    root = P.locate(project_dir).parent
+    g = QuantificationGroup(group_id=uuid.uuid4().hex, panel_id=panel.panel_id, capture_id=capture.capture_id, source_asset_id=frame.source_asset_id, frame_id=frame.frame_id, width_px=1, height_px=1, lanes=[dict(lane_id=i+1,x=0,y=0,background_x=0,background_y=1) for i in range(count)])
     a = Q.load(p, root, g)
     if layout_group_id is None:
         g = initial(p, panel, g, a)
@@ -2061,7 +2066,7 @@ def start_quantification(project_dir, panel_id, expected_revision, capture_id=No
             'placement_note': '直前の露光から枠の配置を引き継ぎました。',
         })
     p.quantification_groups.append(g)
-    return _save(project_dir,p,expected_revision,'start_quantification')
+    return g
 
 
 def delete_quantification(project_dir, group_id, expected_revision):
@@ -2124,3 +2129,26 @@ def compute_quantification(project_dir, group_id, expected_revision):
     p = _load(project_dir)
     Q.compute(p,P.locate(project_dir).parent,_get(p.quantification_groups,'group_id',group_id))
     return _save(project_dir,p,expected_revision,'compute_quantification')
+
+
+def compute_quantification_batch(project_dir, group_id, capture_ids, expected_revision):
+    """Measure the chosen captures with one saved layout, then save once."""
+    from wb import quantification as Q
+    if (not isinstance(capture_ids, list) or len(capture_ids) < 2
+            or any(not isinstance(key, str) or not key for key in capture_ids)
+            or len(set(capture_ids)) != len(capture_ids)):
+        raise ValueError('異なる露光を2件以上選んでください')
+    project = _load(project_dir)
+    source = _get(project.quantification_groups, 'group_id', group_id)
+    panel = _get(project.panels, 'panel_id', source.panel_id)
+    root = P.locate(project_dir).parent
+    for capture_id in capture_ids:
+        capture = _get(project.captures, 'capture_id', capture_id)
+        try:
+            group = source if source.capture_id == capture_id else _new_quantification_group(
+                project, root, panel, capture, group_id)
+            Q.compute(project, root, group)
+        except (ValueError, OSError) as exc:
+            name = f'{capture.exposure_s:g}s' if capture.exposure_s is not None else capture_id
+            raise ValueError(f'露光 {name} を計算できません。{exc}') from exc
+    return _save(project_dir, project, expected_revision, 'compute_quantification_batch')

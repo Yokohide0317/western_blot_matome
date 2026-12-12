@@ -72,7 +72,7 @@ def _reference_to_raw(project, reference_id, capture_id, frame_id):
 
 
 def carried_layout(project, root, panel, capture, frame, pixels, group_id):
-    """Return only geometry, when both exposures use the same pixel grid."""
+    """Carry geometry and lane exclusions when exposures share a pixel grid."""
     source = Q.find(project.quantification_groups, 'group_id', group_id)
     if source.panel_id != panel.panel_id:
         raise ValueError('別の段の枠は引き継げません')
@@ -93,7 +93,7 @@ def carried_layout(project, root, panel, capture, frame, pixels, group_id):
             raise ValueError('元画像の位置合わせが異なります')
     Q.validate(pixels, source)
     return dict(width_px=source.width_px, height_px=source.height_px, roi_rotation_deg=source.roi_rotation_deg,
-                lanes=[lane.model_copy(update={'excluded': False}) for lane in source.lanes])
+                lanes=[lane.model_copy() for lane in source.lanes])
 
 
 def view_angle(project, panel, capture_id, frame_id):

@@ -6,13 +6,56 @@ on:
   pull_request:
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  test-mac:
+    # 自前のMac（nautilus）で動かす。wblot-ci はこのリポジトリ用ランナーのラベル。
+    # 公開リポジトリなので、フォークからのプルリクエストは自前のMacで動かさない
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, ARM64, wblot-ci]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: No research data in the repository (dev/AGENT_POLICY.md)
+        run: python3 dev/check_public.py
+      # ランナーのPATHにないことがあるので、よくある場所も探す。なければ入れずに止める
+      - name: node と uv を探す
+        run: |
+          for tool in node npm uv; do
+            found=
+            for dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin"; do
+              if [ -x "$dir/$tool" ]; then echo "$dir" >> "$GITHUB_PATH"; found=1; break; fi
+            done
+            if [ -z "$found" ] && ! command -v "$tool" >/dev/null; then echo "::error::$toolが見つからない"; exit 1; fi
+          done
+      - name: Build the web UI
+        working-directory: src/wb/web/app
+        run: |
+          node --version
+          npm ci
+          npm test
+          npm run build
+      - run: uv sync
+      - name: Tests (including the browser UI)
+        run: |  # ブラウザはランナーのフォルダの中だけに置き、次の回でも使う
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/../browsers"
+          uv run playwright install chromium
+          uv run pytest -q
+      - name: Install the built wheel like a user would
+        run: |  # ツールの置き場もランナーのフォルダの中にして、ふだんの環境を汚さない
+          export UV_TOOL_DIR="$RUNNER_TEMP/../uv-tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/../uv-tools/bin"
+          export PATH="$UV_TOOL_BIN_DIR:$PATH"
+          uv build --wheel -o wheel
+          uv tool install --python 3.12 wheel/*.whl
+          wbm --version
+
+  # Windowsは自前のMacでは動かせないので GitHub のランナーのまま
+  test-windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: No research data in the repository (dev/AGENT_POLICY.md)
@@ -28,13 +71,7 @@ jobs:
           npm run build
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
-      - name: Tests (macOS, including the browser UI)
-        if: runner.os == 'macOS'
-        run: |
-          uv run playwright install chromium
-          uv run pytest -q
       - name: Tests (Windows, server and export)
-        if: runner.os == 'Windows'
         run: uv run pytest -q tests/test_hub.py tests/test_cli.py tests/test_download.py tests/test_layout.py tests/test_export.py tests/test_marker_x.py tests/test_ladder.py tests/test_quantification.py tests/test_quantification_api.py tests/test_quantification_placement.py tests/test_quantification_workbook.py tests/test_edit_history.py tests/test_desktop.py tests/test_orientation.py
       - name: Install the built wheel like a user would
         shell: bash
